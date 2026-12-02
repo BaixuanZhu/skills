@@ -4,25 +4,28 @@
     "name": "BaixuanZhu",
     "url": "https://github.com/BaixuanZhu"
   },
-  "description": "面向中文 Java/Spring 生态的 Agent Skills 套装：Java 编码契约（含存量代码审查）、单元测试、集成测试、Sa-Token/MyBatis-Plus 框架开发、敏捷流程。每个技能独立可装。",
+  "description": "面向中文 Java/Spring 生态的 Agent Skills 套装：Java 编码契约（含存量代码审查）、项目测试规范与本地质量门禁、Sa-Token/MyBatis-Plus 框架开发、敏捷流程。每个技能独立可装。",
   "plugins": [
     {
-      "name": "java-test",
-      "version": "2.5.1",
+      "name": "java-test-sentry",
+      "version": "1.0.0",
       "author": {
         "name": "BaixuanZhu",
         "email": "66127517+BaixuanZhu@users.noreply.github.com"
       },
-      "source": "./plugins/java-test",
-      "description": "Java 测试套件（2 技能）：不教测试代码怎么写，教什么时候绿灯是假的。开发期纯单测（AssertJ 取值、mock 边界、三条假绿检查点）+ 集成测试（回归谁值守 / 放哪层 / 环境用什么跑 三决策，路径不对 / 时间点不对 / 失败不算失败 三机制）。",
+      "source": "./plugins/java-test-sentry",
+      "description": "Java 项目测试规范：按「断言离开什么还能成立」分六档（纯单测 / 契约切片 / 替身集成 / 真实引擎专项 / 结构红线 / 静态检查），配 L1/L2/L3 节奏与四件套门禁（Spotless / SpotBugs / ArchUnit / JaCoCo）。唯一质量判据是把被测代码改坏这条断言会不会红；覆盖率只观测不设门槛，质量靠变异抓杀举证；存量冻结、增量硬拦。",
       "category": "engineering",
       "keywords": [
         "java",
-        "unit-test",
-        "integration-test",
+        "testing",
+        "quality-gate",
         "junit",
         "mockito",
-        "testcontainers"
+        "testcontainers",
+        "archunit",
+        "spotbugs",
+        "jacoco"
       ]
     },
     {

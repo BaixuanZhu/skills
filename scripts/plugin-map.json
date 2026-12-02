@@ -9,13 +9,6 @@
         "agile-sprint"
       ],
       "version": "max"
-    },
-    "java-test": {
-      "skills": [
-        "java-unit-test",
-        "java-integration-test"
-      ],
-      "version": "max"
     }
   },
   "aliases": {

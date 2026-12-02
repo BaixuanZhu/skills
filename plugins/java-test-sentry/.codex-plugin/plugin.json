@@ -1,0 +1,42 @@
+{
+  "name": "java-test-sentry",
+  "version": "1.0.0",
+  "description": "Java 项目测试规范：按「断言离开什么还能成立」分六档（纯单测 / 契约切片 / 替身集成 / 真实引擎专项 / 结构红线 / 静态检查），配 L1/L2/L3 节奏与四件套门禁（Spotless / SpotBugs / ArchUnit / JaCoCo）。唯一质量判据是把被测代码改坏这条断言会不会红；覆盖率只观测不设门槛，质量靠变异抓杀举证；存量冻结、增量硬拦。",
+  "author": {
+    "name": "BaixuanZhu",
+    "email": "66127517+BaixuanZhu@users.noreply.github.com",
+    "url": "https://github.com/BaixuanZhu"
+  },
+  "homepage": "https://github.com/BaixuanZhu/skills",
+  "repository": "https://github.com/BaixuanZhu/skills",
+  "license": "MIT",
+  "keywords": [
+    "java",
+    "testing",
+    "quality-gate",
+    "junit",
+    "mockito",
+    "testcontainers",
+    "archunit",
+    "spotbugs",
+    "jacoco"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Java 项目测试规范",
+    "shortDescription": "六档分层 + L1/L2/L3 节奏 + 四件套门禁",
+    "longDescription": "一套可直接落地的本地测试体系与质量门禁规范，不教测试代码怎么写，教「这段代码的回归由哪一档测试值守、什么时机跑、绿灯算不算数」。分档按「断言离开什么还能成立」而不是「单元 / 集成」二分：纯单测（毫秒，无外部依赖）、契约切片（秒，只验框架接线）、替身集成（秒，同族内存替身语义一致）、真实引擎专项（十秒，方言 / 并发竞态 / 隔离级别 / 字符集 / 驱动行为，准入制五条，不进 L1/L2）、结构红线（ArchUnit）、静态检查（SpotBugs / Spotless）。核心判据只有一条：把被测代码改坏，哪条断言会红；答不出就是装饰品。三类假绿机制：测的不是生产那条路径（测试级 @Transactional 让回滚断言恒真、切片静默换数据源、RestAssuredMockMvc 冒充真实 HTTP）、验的时间点不对（RANDOM_PORT 下事务隔离完全失效、异步没等消费完成）、失败没被算成失败（启动日志 WARN 照绿、异常断根父类、只断返回值不断副作用）。用例设计先于编码（四维 / 决策表列数 / 最小充分集 / 代表值复核），断言三禁令（空壳断言、any() 验参、边界只测等于），交付前实跑变异三件套并附「变异→抓红」对照表。节奏分 L1 单点（禁全量）、L2 交卷唯一入口、L3 推送钩子兜底；mvnd 只用于 L1。存量接入走「测基线 → 冻结造册 → 棘轮只减不增 → 随触碰随清」，覆盖率只观测不设门槛（硬门槛会逼出表演测试），质量靠变异抓杀举证。附可复制装配件：单体 / 多模块 pom 片段、spotbugs-exclude.xml、lombok.config、.gitattributes、pre-push 钩子、ArchitectureTest 模板、项目侧 AGENTS.md 契约片段。",
+    "developerName": "BaixuanZhu",
+    "category": "Engineering",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "为这个方法补测试，先判该放哪一档",
+      "这些测试是不是假绿",
+      "给项目装四件套门禁",
+      "老项目存量违规怎么接入"
+    ]
+  }
+}

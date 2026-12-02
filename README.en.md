@@ -2,7 +2,7 @@
 
 **English** | [中文](./README.md)
 
-An Agent Skills suite for the **Chinese Java / Spring ecosystem**. Covers coding contracts, unit & integration testing, mainstream framework development (Sa-Token / MyBatis-Plus), and agile workflows — making AI coding assistants sharper on Chinese-team Java projects.
+An Agent Skills suite for the **Chinese Java / Spring ecosystem**. Covers coding contracts, project testing standards with local quality gates, mainstream framework development (Sa-Token / MyBatis-Plus), and agile workflows — making AI coding assistants sharper on Chinese-team Java projects.
 
 > **Note:** Skill content is written in **Chinese** (rules, references, examples). The skill descriptions that trigger an agent are also Chinese. If you work on Chinese Java codebases, this is intentional; if your stack is English-only, be aware the skills will inject Chinese context.
 
@@ -17,10 +17,12 @@ Each skill is a standalone plugin you install individually:
 ```
 /plugin marketplace add BaixuanZhu/skills
 /plugin install java-standard         # install by PLUGIN name; one plugin may bundle several skills
-/plugin install java-test
+/plugin install java-test-sentry
 ```
 
 > Plugin names are in the table below. Repeat `/plugin install <plugin-name>` for each.
+>
+> **Upgrading from `java-test`**: the former `java-test` plugin (`java-unit-test` + `java-integration-test`) is now merged into `java-test-sentry`; the old plugin is retired. Run `/plugin uninstall java-test` first, then install the new one.
 
 ### Option B: npx skills (agent-agnostic)
 
@@ -37,14 +39,14 @@ npx skills add BaixuanZhu/skills
 | Plugin | Bundled skills | Purpose | Use when |
 |------|----------------|---------|----------|
 | **java-standard** | `java-contract` | Reads the pom to pin the target JDK, records boundary decisions (eight items) into `.claude/rules/java-contract.md` — read it before coding (it is not auto-injected), compile right after writing; plus a seven-group review checklist for legacy code | Setting ground rules for a new project; deciding null vs empty collection; reviewing legacy code |
-| **java-test** | `java-unit-test`<br>`java-integration-test` | Not how to write test code, but **when a green build is lying**: millisecond unit tests (`@Mock`) + three integration decisions (who owns the regression, which layer, how to run it) and three false-green mechanisms (wrong path / wrong timing / failure not counted) | Writing / reviewing / backfilling tests; adding an integration layer once features stabilize |
+| **java-test-sentry** | `java-test-sentry` | Project testing standards: six tiers keyed on *what the assertion depends on* (pure unit / contract slice / double-backed integration / real-engine special / structural red lines / static checks), plus L1/L2/L3 cadence and the four-gate set. The single quality test: **break the code under test — which assertion turns red?** Coverage is observed only; quality is proven by mutation kills. Legacy code is frozen, new code is blocked. Ships copy-ready assets (pom snippets / ArchUnit / pre-push / SpotBugs filters) | Writing or reviewing tests, deciding which tier an assertion belongs to, installing gates, onboarding legacy projects, diagnosing "all green but broken in production" |
 | **sa-token-dev** | `sa-token-dev` | Sa-Token auth framework dev assistant | Login/auth, roles & permissions, SSO, JWT, session management |
 | **mybatis-plus-dev** | `mybatis-plus-dev` | MyBatis-Plus ORM enhancement dev assistant + project seeding | CRUD, pagination, Mapper/Service layers, transactions, logical delete |
 | **agile** | `using-agile`<br>`agile-strategic`<br>`agile-backlog`<br>`agile-sprint` | Agile suite (4-in-1): entry routing → vision / C4 architecture / ADR → product backlog → sprint planning. The backlog's source of truth is `backlog.json`; the human-readable `PRODUCT-BACKLOG.md` is rendered from it. **Ships three hooks**: every turn it injects "what this step is + the rule most often skipped here" according to the project's current stage (conflict to resolve / backfill to close / vision / architecture / backlog / sprint planning / sprint running); projects without `agile-docs/` get a one-time entry hint only on planning-style prompts, so you never invoke the entry skill by hand. Writing `backlog.json` validates the structure, re-renders the view, and reconciles sprint points (no more model-computed stats, and hand-edits to the rendered file are reverted) | Greenfield project planning, iteration management, architecture decision records |
 
 ### Recommended layering
 
-- **Base** (near-essential): `java-standard` + `java-test`
+- **Base** (near-essential): `java-standard` + `java-test-sentry`
 - **Framework boost** (match your stack): `sa-token-dev` / `mybatis-plus-dev`
 - **Agile flow** (teams): `agile` (the `using-agile` entry routes to the other three)
 
