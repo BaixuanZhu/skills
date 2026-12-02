@@ -10,7 +10,7 @@
 | `@TestConfiguration` + `@Import`，上下文里只有 mock 与纯内存对象 | 纯单测 | 起了上下文但不碰外部 |
 | `@WebMvcTest` / `@JsonTest` / `@RestClientTest` | 契约切片 | 只验接线，默认不加载数据源 |
 | `@SpringBootTest`（默认 `MOCK`）+ 内存库 | 替身集成 | 见 `03-writing-integration.md` |
-| `@SpringBootTest(webEnvironment = RANDOM_PORT)` | 真实引擎 / 端到端 | 见 `03-writing-integration.md` |
+| `@SpringBootTest(webEnvironment = RANDOM_PORT)` | 由数据源定档；它只表示走真实 HTTP 管道 | 见 `03-writing-integration.md` |
 | `@DataJpaTest` / `@JdbcTest` | 替身或真实引擎 | 看 `replace`：`ANY` 换库 = 替身，`NONE` = 真实 |
 | `@MockitoBean`（旧 `@MockBean`） | 切片或上下文测试 | 不出现在纯单测里 |
 

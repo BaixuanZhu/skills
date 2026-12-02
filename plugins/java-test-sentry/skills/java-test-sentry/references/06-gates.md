@@ -2,7 +2,7 @@
 
 本册讲怎么装，不讲为什么分层（那是 `01-layering.md`）。
 
-**不提供可粘贴的 pom 成品，也不提供预填好的豁免清单。** 插件版本、Spring Boot 大版本、JDK 要求三者交叉变化，成品一旦被照抄，错的代价比自己写更高；而豁免清单填的是**裁定**——替项目做了「哪些缺陷可以放过」的决定，是这套规范最反对的事。本册给的是**每个参数为什么在这个位置**，装配顺序见第五节。`assets/` 只放抄错也无害的那几份（`.gitattributes`、`lombok.config`、`pre-push`、项目侧契约模板）。
+**不提供可粘贴的 pom 成品，也不提供预填好的豁免清单。** 插件版本、Spring Boot 大版本、JDK 要求三者交叉变化，成品一旦被照抄，错的代价比自己写更高；而豁免清单填的是**裁定**——替项目做了「哪些缺陷可以放过」的决定，是这套规范最反对的事。本册给的是**每个参数为什么在这个位置**，装配顺序见第五节。`assets/` 只放抄错也无害的那几份（`gitattributes.txt` 复制为 `.gitattributes`、`lombok.config`、`pre-push.sh`、项目侧契约模板）。
 
 ## 一、四件套各守什么
 
@@ -69,12 +69,12 @@
 </configuration>
 ```
 
-**两个都要配，缺一不可。** 只配 `failIfNoTests` 时，`mvn -pl 模块 -am -Dtest=X` 仍会因上游模块「没有匹配 `-Dtest` 的测试」而报 `No tests matching pattern`——控制这个行为的是 `failIfNoSpecifiedTests`，不是 `failIfNoTests`。这两个参数管的是不同的事：
+**真正要关的是 `failIfNoSpecifiedTests`。** `mvn -pl 模块 -am -Dtest=X` 时，上游模块没有匹配 `-Dtest` 的测试，而这个参数默认 `true`，于是报 `No tests matching pattern`。两个参数管的是不同的事：
 
-- `failIfNoTests`：这个模块**一个测试都没有**时是否失败；
-- `failIfNoSpecifiedTests`：`-Dtest` 指定的模式**没匹配到任何测试**时是否失败。
+- `failIfNoTests`：这个模块**一个测试都没有**时是否失败。默认已是 `false`，显式写上只是防父 POM 把它改成 `true`；
+- `failIfNoSpecifiedTests`：`-Dtest` 指定的模式**没匹配到任何测试**时是否失败。默认 `true`，必须关。
 
-`-am` 会连带构建上游模块，上游通常没有同名测试，所以必须关掉后者。
+`-am` 会连带构建上游模块，上游通常没有同名测试，所以后者必须配。两个都写进父 POM 而不是每次命令行带——命令行也能生效（用户属性对 reactor 所有模块可见），但容易漏，CI 与本机各漏一次就是两次误报。
 
 ### Spotless：`ratchetFrom` 是速度开关
 
@@ -98,9 +98,11 @@
 
 ```xml
 <configuration>
-  <includes><include>cn.iocoder.*</include></includes>
+  <includes><include>com.example.app.*</include></includes>
 </configuration>
 ```
+
+`includes` 填本项目的根包（示例里是 `com.example.app`，换成实际值）。
 
 不配 `includes` 时 JaCoCo 插桩**所有**加载类（含第三方）。后果有两个：巨型生成类（如 SQL 解析器）触发 `IllegalClassFormatException` 噪音，以及全量测试明显变慢。收窄到本集团包即可。
 

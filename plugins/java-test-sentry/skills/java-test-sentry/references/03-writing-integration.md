@@ -8,11 +8,13 @@
 |---|---|
 | `@SpringBootTest`（`MOCK`）+ 内存库 / 嵌入式缓存 | 替身集成 |
 | `@SpringBootTest` + `@AutoConfigureTestDatabase(replace = NONE)` + 真实库 | 真实引擎 |
-| `@SpringBootTest(webEnvironment = RANDOM_PORT)` | 真实引擎 / 端到端 |
+| `@SpringBootTest(webEnvironment = RANDOM_PORT)` | 由数据源定档；它只表示走真实 HTTP 管道 |
 | `@Testcontainers` + `@Container`，命名 `*IT` | 真实引擎 |
 | `@DataJpaTest` / `@JdbcTest` + `replace = NONE` | 真实引擎（默认 `ANY` 换库属替身） |
 
 同一个注解换个数据源就换档，所以判断永远落在「这条断言依赖哪个数据源的行为」上，不落在注解名上。切片侧的注解表见 `02-writing-unit.md`。
+
+`RANDOM_PORT` 是 HTTP 管道的开关，不是档位标签：配 H2 属替身集成，配 Testcontainers 才是真实引擎专项。
 
 **命名跟着档位走。** `*IT` 只留给真实引擎专项——它会被 surefire 排除、不进 L2。替身集成的类名不要用 `*IT`，否则会静默退出日常门禁，成为「写了但从不跑」的测试，这比没写更难发现。
 

@@ -20,7 +20,7 @@ Service 上的 `@Transactional` 默认 `REQUIRED`，遇到测试已开的事务�
 
 `@DataJpaTest` / `@JdbcTest` 默认 `@AutoConfigureTestDatabase(replace = ANY)`，把项目配置的真实 `DataSource` 静默换成内嵌库。`jsonb`、`ARRAY`、`ON CONFLICT`、序列、排序大小写敏感性——要么不支持，要么行为不同，测试全绿，上线才炸。
 
-改法：`replace = NONE` + 决策选定的依赖。Boot 3.1+ 用 `@ServiceConnection` 省掉手工注入连接信息。
+改法：`replace = NONE` + 分档选定的真实依赖。Boot 3.1+ 用 `@ServiceConnection` 省掉手工注入连接信息。
 
 ### `RestAssuredMockMvc` 不是真实 HTTP
 
