@@ -79,3 +79,4 @@
 - 原始变异数据：`mutation-results.json`；分析见 `mutation-results.md`
 - 两份盲评原文：`blind-1.md`（甲=旧，乙=新）、`blind-2.md`（甲=新，乙=旧）
 - 仲裁与去盲映射：`arbitration.md`
+- **后续消融**（只给 SKILL.md、不给 references）：`../ablation-skill-only-v1.0.1/`——分档只掉 1.5/30，掉的是装配细节与盲区厚度

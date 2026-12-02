@@ -20,7 +20,7 @@ description: >-
   老项目一开门禁就红一片、有违规想加 `@SuppressFBWarnings`、`BUILD SUCCESS` 但怀疑没跑测试。
   不适用：性能测试、安全测试、前端 E2E（Selenium / Playwright / Cypress）、
   「接口通不通」的 curl 手工验证。
-version: "1.0.1"
+version: "1.0.2"
 last_verified: "2026-12-02"
 ---
 
@@ -124,7 +124,7 @@ last_verified: "2026-12-02"
 | L2 | 单个需求完成、交 Review 前 | 全量单测 + 替身/切片 + 结构红线 + 静态检查 | 唯一入口，别自己拼组合 | `mvn -T 1C spotless:apply verify` |
 | L3 | 推送 | 重复 L2 | 不另设命令 | `.githooks/pre-push` 调 L2 |
 
-- **多模块**加 `-pl ⟨模块⟩ -am`；父 POM 必须**同时**配 `failIfNoTests=false` 与 `failIfNoSpecifiedTests=false`——缺后者时 `-pl ... -am -Dtest=X` 仍会因上游模块无匹配测试而报错。两个参数缺一不可。
+- **多模块**加 `-pl ⟨模块⟩ -am`。四件套有三处不查必错的参数：① 多模块的 `failIfNoTests` 与 `failIfNoSpecifiedTests` 缺一不可（缺后者时上游模块报无匹配测试），且要配在**父 POM**、不是命令行（`-D` 不会向下游传）；② SpotBugs 的 `threshold=High` 是最**宽松**档，不是最严；③ JaCoCo 的 `includes` 不收窄会插桩第三方、拖慢全量。细节见 `06-gates.md`。
 - **`*IT` 不进 L1/L2**：surefire 排除 `**/*IT.java`，手动用 `-Dtest=XxxIT` 触发。改 mapper XML、原生 SQL、并发逻辑时，交卷前必须手动跑相关 `*IT`。
 - **mvnd 只适合 L1**：它省的是启动与类加载开销，全量由 fork JVM 执行，daemon 帮不上反而更慢。按项目实测裁定，别默认全局替换。
 - **门禁红了改代码，不改门禁。** 改豁免、注释规则、加 `@SuppressFBWarnings`、删冻结条目、`--no-verify` 推送都属越权（见第八节）；`wip/`、`temp/` 前缀分支可放行，那是例行阀，不是绕过。
