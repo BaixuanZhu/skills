@@ -70,7 +70,7 @@
 
 - **JUnit 5 为主**；JUnit 4 项目按既有写法跟随，**同一模块不混用**——生命周期注解不互通，混用会出现「`@Before` 不执行」这类静默失效。
 - Spring Boot 项目一行 `spring-boot-starter-test`，已含 JUnit 5 + Mockito + AssertJ。
-- 非 Spring 项目按需引 `junit-jupiter` / `mockito-core` / `assertj-core`。
+- 非 Spring 项目按需引 `junit-jupiter` / `mockito-core` / `assertj-core`。**要用 `@ExtendWith(MockitoExtension.class)` 或 `@Mock` / `@InjectMocks`，必须再加 `mockito-junit-jupiter`**——这是两个 artifact，只引 `mockito-core` 时这些注解编译不过。缺这个依赖就退回手写 `Mockito.mock()` 构造注入，别为了注解去改构建文件。
 - 版本跟随项目既有 BOM；升级造成的编译错误按报错改，不在本册维护版本事实清单。
 
 ## 七、这一档的自检

@@ -1,0 +1,50 @@
+{
+  "P": {
+    "baseline": {
+      "pass": true,
+      "exit": 0
+    },
+    "mutants": {
+      "M1_折扣分支失效": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M2_非法数量返回0": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M3_scale改成0": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M4_舍入改DOWN": {
+        "killed": true,
+        "failed_tests": []
+      }
+    }
+  },
+  "Q": {
+    "baseline": {
+      "pass": true,
+      "exit": 0
+    },
+    "mutants": {
+      "M1_折扣分支失效": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M2_非法数量返回0": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M3_scale改成0": {
+        "killed": true,
+        "failed_tests": []
+      },
+      "M4_舍入改DOWN": {
+        "killed": true,
+        "failed_tests": []
+      }
+    }
+  }
+}
