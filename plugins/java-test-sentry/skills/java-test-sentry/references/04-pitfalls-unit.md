@@ -38,7 +38,7 @@ scale 恰好一致时它是绿的——而真正要保证的是「金额固定�
 
 `mockStatic(X.class)` 不包 try 就泄漏到同线程后续测试。之后所有测试看到的都是被 stub 的静态方法，失败点漂移到别的类，排查成本远高于写 try。
 
-延伸：`LocalDate.now()` / `UUID.randomUUID()` / `new ObjectMapper()` 这类调用点在**你自己的代码里**就不算够不着——注入 `Clock.fixed(...)` 或 `IdGenerator` 接口，不要上 `mockStatic`。静态 mock 是最后手段，不是首选工具。
+延伸：`LocalDate.now()` / `UUID.randomUUID()` / `new ObjectMapper()` 这类调用点在**你自己的代码里**就不算够不着——注入 `Clock.fixed(...)` 或 `IdGenerator` 接口，不要上 `mockStatic`。静态 mock 是最后手段，不是首选工具——这是设计侧的接缝问题，见 `00-testable-design.md`。
 
 ## 六、异常断言断在根父类
 
