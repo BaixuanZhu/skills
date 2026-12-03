@@ -49,7 +49,7 @@
 
 **Day 1（跑通基线）**：按上面的语义现场装配四件套（先不开 `ratchetFrom`），写 `spotbugs-exclude.xml`（内容见 `07-adoption.md`）、`lombok.config`，写 `ArchitectureTest`。单独提一次纯格式化 commit。老项目此时存量告警会红一片 → 转 `07-adoption.md` 的冻结流程。
 
-**Week 1~2（接契约与提速）**：落 `AGENTS.md` 片段（`assets/agents-test-contract.md`），装 `pre-push` 并执行一次 `git config core.hooksPath .githooks`；打开 `ratchetFrom`。
+**Week 1~2（接契约与提速）**：落 `AGENTS.md` 片段（`assets/agents-test-contract.md`）；打开 `ratchetFrom`。
 
 **2~4 周后**：评估变异验证条款是否真正促成过补充断言；再决定是否引入变异测试工具（判据见 `07-adoption.md`）。
 

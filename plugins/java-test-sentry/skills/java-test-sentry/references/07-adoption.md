@@ -89,7 +89,7 @@
 
 - 本地不常设变异测试工具；
 - 覆盖率不设全局门槛；
-- L2/L3 不换 mvnd（全量由 fork JVM 执行，daemon 帮不上）；
+- L2 不换 mvnd（全量由 fork JVM 执行，daemon 帮不上）；
 - SpotBugs `threshold` 不回退到 `High`；
 - 真实引擎档不扩准入五条的口子。
 

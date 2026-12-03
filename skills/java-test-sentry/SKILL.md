@@ -9,7 +9,7 @@ description: >-
   在编写业务逻辑时判断可测性，在编写、补全、评审测试时定档，为新项目装门禁，
   或诊断「测试全绿但线上出问题」「这个类没法测」时使用，无论用户是否提到框架名
   （单测 / 集成测试 / 测试怎么写 / 测哪些写多少 / 覆盖率 / 假绿 / Testcontainers /
-  ArchUnit / SpotBugs / Spotless / pre-push / mvn verify）。
+  ArchUnit / SpotBugs / Spotless / mvn verify）。
   五条主判据：① 代码先要测得动——依赖与不确定性走构造注入、失败要显式，不可测的代码写不出可信测试；
   ② 档位由「断言离开什么还能成立」决定，不由「更真实更好」决定，同一条断言不写两档；
   ③ 唯一质量判据是把被测代码改坏这条断言会不会红；④ 覆盖率只观测不设门槛，质量靠变异抓杀举证；
@@ -22,7 +22,7 @@ description: >-
   老项目一开门禁就红一片、想加 `@SuppressFBWarnings`、`BUILD SUCCESS` 但怀疑没跑测试、
   方法体里 `new` 依赖、`LocalDateTime.now()` 取系统值、异常被吞掉、本地不复现 / 偶发失败。
   不适用：性能 / 安全测试、前端 E2E（Selenium / Playwright / Cypress）、curl 手工验证。
-version: "1.2.2"
+version: "1.2.3"
 last_verified: "2026-12-02"
 ---
 
@@ -152,12 +152,13 @@ last_verified: "2026-12-02"
 |---|---|---|---|---|
 | L1 | 编码迭代，每改一次逻辑 | 受影响单点（1~2 个测试类） | 禁止中途全量、禁止 `verify` | `mvn -pl ⟨模块⟩ test -Dtest=⟨类⟩`（装了 mvnd 可用 `mvnd`） |
 | L2 | 单个需求完成、交 Review 前 | 全量单测 + 替身/切片 + 结构红线 + 静态检查 | 唯一入口，不要自行拼装组合 | `mvn -T 1C spotless:apply verify` |
-| L3 | 推送 | 重复 L2 | 不另设命令 | `.githooks/pre-push` 调 L2 |
+| L3 | 推送 | 重复 L2，或交 CI 兜底 | 不另设命令 | 复用 L2 命令 |
 
 - **多模块**加 `-pl ⟨模块⟩ -am`。四件套有三处不查必错的参数：① 必须关掉 `failIfNoSpecifiedTests`（默认 `true`，`-Dtest=X` 在上游模块匹配不到就报错）；`failIfNoTests` 默认已是 `false`，写上仅用于防止父 POM 覆盖——两个都配在**父 POM**，一次到位，不需要每次在命令行携带；② SpotBugs 的 `threshold=High` 是最**宽松**档，不是最严；③ JaCoCo 的 `includes` 不收窄会插桩第三方、拖慢全量。细节见 `06-gates.md`。
 - **`*IT` 不进 L1/L2**：surefire 排除 `**/*IT.java`，通过 `-Dtest=XxxIT` 手动触发。修改 mapper XML、原生 SQL、并发逻辑时，交付前必须手动执行相关 `*IT`。
 - **mvnd 只适合 L1**：它省的是启动与类加载开销，全量由 fork JVM 执行，daemon 帮不上反而更慢。按项目实测裁定，不要默认全局替换。
-- **门禁失败时修改代码，不修改门禁。** 改豁免、注释规则、加 `@SuppressFBWarnings`、删冻结条目、`--no-verify` 推送都属越权（见「AI 不得自行执行的动作」一节）；`wip/`、`temp/` 前缀分支可放行，属于例行放行，不属于绕过。
+- **本地钩子不是必需的。** pre-push 依赖每个开发者手动安装，且存在 `--no-verify` 与分支前缀两条绕过路径，默认不生效。真正的门禁在 CI。只有在没有 CI、或 CI 反馈超过十分钟时，才值得用本地钩子做兜底。
+- **门禁失败时修改代码，不修改门禁。** 改豁免、注释规则、加 `@SuppressFBWarnings`、删冻结条目、`--no-verify` 推送都属越权（见「AI 不得自行执行的动作」一节）。
 
 ## 八、存量接入：先冻结，再增量硬拦
 
@@ -180,7 +181,7 @@ last_verified: "2026-12-02"
 2. 注释、放宽或删除 ArchUnit 规则；
 3. 添加 `@SuppressFBWarnings` / `@SuppressWarnings` 屏蔽告警；
 4. 删除 `archunit_store` 里的冻结条目；
-5. 用 `--no-verify` 绕过推送钩子（`wip/`、`temp/` 前缀属例行阀，不算绕过）；
+5. 用 `--no-verify` 或其他跳过参数绕过正在执行的门禁；
 6. 放宽门禁阈值：SpotBugs 的 `threshold` / `effort`、关掉 `failOnError`、把门禁从 `verify` 解绑。
 
 门禁报错时的正确动作只有一个：修业务代码或测试代码本身。
