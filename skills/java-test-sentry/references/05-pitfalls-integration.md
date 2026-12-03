@@ -10,7 +10,7 @@
 
 想验证「写订单失败时库存回滚」，却在测试类上加了 `@Transactional`。
 
-Service 上的 `@Transactional` 默认 `REQUIRED`，遇到测试已开的事务就加入，不再新开。异常把整个事务标成 rollback-only，但**回滚发生在测试方法结束时**——断言执行时，扣减对同一连接仍然可见。所以「库存恢复了」在任何情况下都通过，包括 `OrderService` 上根本没有 `@Transactional` 的时候。
+Service 上的 `@Transactional` 默认 `REQUIRED`，遇到测试已开的事务就加入，不再新开。异常把整个事务标成 rollback-only，但**回滚发生在测试方法结束时**——断言执行时，扣减对同一连接仍然可见。所以「库存恢复了」在任何情况下都通过，包括 `OrderService` 上完全没有 `@Transactional` 的时候。
 
 改法：测试不加 `@Transactional`，让 Service 自己提交或回滚，测试只读最终状态，用 `@AfterEach` 或独立库名清理。
 
@@ -80,7 +80,7 @@ Bean 创建失败被条件装配跳过、Flyway 迁移部分失败、连接池�
 
 ## 附 · 降级到本地实库时连错了库
 
-没有 Docker、改连本地实库时，最大的风险不是不可重复，是**读到的配置不是你写的那份**——测试连上了开发库甚至生产库，还顺手把数据清了。
+没有 Docker、改连本地实库时，最大的风险不是不可重复，是**读到的配置并非所写的那份**——测试连上了开发库甚至生产库，并一并清理了数据。
 
 只在注解里写 `properties = "spring.datasource.url=..."` 不够：会被 `application-prod.yml` 里的 `${DB_URL}` 或环境变量覆盖，实际连哪台不确定。
 

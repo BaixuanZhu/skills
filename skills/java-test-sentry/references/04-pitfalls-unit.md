@@ -14,11 +14,11 @@ scale 恰好一致时它是绿的——而真正要保证的是「金额固定�
 
 ## 二、被测类内部 `new` 的依赖
 
-被测代码里 `PaymentClient client = new PaymentClient();` —— 测试里 mock 不到它。测试把 mock 注入到别处（或干脆没注入），被测代码安静地用自己的实例，断言对着一个假对象跑，全程无报错。
+被测代码里 `PaymentClient client = new PaymentClient();` —— 测试里 mock 不到它。测试把 mock 注入到别处（或完全没有注入），被测代码安静地用自己的实例，断言对着一个假对象跑，全程无报错。
 
 判别：`when(...)` 的桩值没生效、`verify` 从不命中，但断言全过——先查被测类有没有 `new`。
 
-改法：构造器注入。改不动说明这个类不可测，先拆。
+改法：构造器注入。改不动说明这个类不可测，先拆分。
 
 ## 三、对 `spy` 用 `when()`
 
@@ -38,7 +38,7 @@ scale 恰好一致时它是绿的——而真正要保证的是「金额固定�
 
 `mockStatic(X.class)` 不包 try 就泄漏到同线程后续测试。之后所有测试看到的都是被 stub 的静态方法，失败点漂移到别的类，排查成本远高于写 try。
 
-延伸：`LocalDate.now()` / `UUID.randomUUID()` / `new ObjectMapper()` 这类调用点在**你自己的代码里**就不算够不着——注入 `Clock.fixed(...)` 或 `IdGenerator` 接口，不要上 `mockStatic`。静态 mock 是最后手段，不是首选工具——这是设计侧的接缝问题，见 `00-testable-design.md`。
+延伸：`LocalDate.now()` / `UUID.randomUUID()` / `new ObjectMapper()` 这类调用点出现在**自有代码中**时并非不可控——注入 `Clock.fixed(...)` 或 `IdGenerator` 接口，不要使用 `mockStatic`。静态 mock 是最后手段，不是首选工具——这是设计侧的接缝问题，见 `00-testable-design.md`。
 
 ## 六、异常断言断在根父类
 
