@@ -22,7 +22,7 @@ description: >-
   老项目一开门禁就红一片、想加 `@SuppressFBWarnings`、`BUILD SUCCESS` 但怀疑没跑测试、
   方法体里 `new` 依赖、`LocalDateTime.now()` 取系统值、异常被吞掉、本地不复现 / 偶发失败。
   不适用：性能 / 安全测试、前端 E2E（Selenium / Playwright / Cypress）、curl 手工验证。
-version: "1.1.1"
+version: "1.2.0"
 last_verified: "2026-12-02"
 ---
 
@@ -30,7 +30,7 @@ last_verified: "2026-12-02"
 
 测试体系的成本是反馈时间，收益是「这段代码坏了，谁会红」。所以本规范只做四件事：**定形状**（代码怎么长才测得了）、**定档**（这条断言归哪一层）、**定节奏**（什么时候跑什么）、**定举证**（绿灯算不算数）。测试代码怎么写模型本来就会，写进规范只会挤掉判据。
 
-正文给判据，写法与推理在 `references/`：可测试性设计见 `00-testable-design.md`；分档取舍见 `01-layering.md`；各档怎么写见 `02-writing-unit.md`（纯单测 / 契约切片）与 `03-writing-integration.md`（替身集成 / 真实引擎专项）；各自的静默陷阱见 `04-pitfalls-unit.md` 与 `05-pitfalls-integration.md`；四件套装配见 `06-gates.md`，老项目接入见 `07-adoption.md`。
+正文给判据，写法与推理在 `references/`：可测试性设计见 `00-testable-design.md`；分档取舍见 `01-layering.md`；各档易判错处见 `02-writing-unit.md`（纯单测 / 契约切片）与 `03-writing-integration.md`（替身集成 / 真实引擎专项）；各自的静默陷阱见 `04-pitfalls-unit.md` 与 `05-pitfalls-integration.md`；四件套装配见 `06-gates.md`，老项目接入见 `07-adoption.md`。
 
 **项目惯例优先于本规范的默认值。** 规范的作用是消除分歧，不是推行新风格——项目已有测试基类、命名与断言习惯时跟随；只在项目没有答案时才取下文默认。
 
@@ -75,7 +75,7 @@ last_verified: "2026-12-02"
 
 前四档验**行为**，后两档验**结构**——回答的是不同问题，不能互相替代，都在 L2 一次跑齐。
 
-各档的注解分界、断言写法、Mock 纪律、数据隔离与数量锚点，见 `02-writing-unit.md` 与 `03-writing-integration.md`。
+各档的注解分界、Mock 纪律、数据隔离与数量锚点，见 `02-writing-unit.md` 与 `03-writing-integration.md`——两册只收会判错的知识，断言 API 与依赖坐标不在此列。
 
 **三条裁定**，冲突时按序：
 
