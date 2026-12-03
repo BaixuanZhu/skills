@@ -28,13 +28,13 @@
 其余参数按官方文档默认值即可。这四处**不看一定会配错，配错了还不报错**：
 
 1. **多模块的两个 `failIf`**：真正要关的是 `failIfNoSpecifiedTests`——`-Dtest=X` 在上游模块匹配不到测试时报 `No tests matching pattern`，而它默认 `true`。`failIfNoTests` 默认已是 `false`，写上只是防父 POM 改成 `true`。两个都配在父 POM，一次到位。
-2. **SpotBugs 的 `threshold=High` 是最宽松档**，不是最严——它只拦 priority 1。`Medium` 拦 1+2（引擎默认），`Low` 全拦。老项目接入初期可临时 `High`，清完账锁死 `Medium` 并写进契约不再回调。`effort=Max` 只影响分析深度，不影响拦截阈值，两个参数别混。
+2. **SpotBugs 的 `threshold=High` 是最宽松档**，不是最严——它只拦 priority 1。`Medium` 拦 1+2（引擎默认），`Low` 全拦。老项目接入初期可临时 `High`，清完账锁死 `Medium` 并写进契约不再回调。`effort=Max` 只影响分析深度，不影响拦截阈值，两个参数不可混用。
 3. **JaCoCo 不配 `includes` 会插桩所有加载类**（含第三方）。后果是两个：巨型生成类触发 `IllegalClassFormatException` 噪音，全量测试明显变慢。收窄到本项目根包。
 4. **Spotless 的 `ratchetFrom`** 是速度开关，但有落地顺序：先 `spotless:apply` 全量格式化并**单独提一个纯格式化 commit**，把 hash 写入 `.git-blame-ignore-revs`，然后才打开 `ratchetFrom`——之后只检查改动过的文件，耗时压到秒级。顺序反了会得到一个混着格式与逻辑的巨大 diff。CI 浅克隆会让它找不到共同祖先而报错，流水线里先 `git fetch` 拉够深度。
 
 ## 三、单体与多模块的差异
 
-只列最容易出错的三条：
+只列三条易错项：
 
 - **根目录锚点**：多模块建 `.mvn/.gitkeep`，用 `${maven.multiModuleProjectDirectory}` 定位全局文件；单体直接用 `${project.basedir}`。
 - **插件声明**：父 POM 用 `pluginManagement` 定版本与配置，`plugins` 里激活下发，业务子模块零配置。
@@ -47,10 +47,10 @@
 
 ## 五、装配顺序
 
-**Day 1（跑通基线）**：按上面的语义现场装配四件套（先不开 `ratchetFrom`），写 `spotbugs-exclude.xml`（内容见 `07-adoption.md`）、`lombok.config`（模板见 `assets/lombok.config.txt`），写 `ArchitectureTest`。单独提一次纯格式化 commit。老项目此时存量告警会红一片 → 转 `07-adoption.md` 的冻结流程。
+**Day 1（跑通基线）**：按上面的语义现场装配四件套（暂不启用 `ratchetFrom`），写 `spotbugs-exclude.xml`（内容见 `07-adoption.md`）、`lombok.config`（模板见 `assets/lombok.config.txt`），写 `ArchitectureTest`。单独提一次纯格式化 commit。老项目此时存量告警集中出现 → 转 `07-adoption.md` 的冻结流程。
 
 **Week 1~2（接契约与提速）**：落 `AGENTS.md` 片段（`assets/agents-test-contract.md`）；打开 `ratchetFrom`。
 
 **2~4 周后**：评估变异验证条款是否真正促成过补充断言；再决定是否引入变异测试工具（判据见 `07-adoption.md`）。
 
-**改任何参数前先问**：它守的是什么风险？调松之后谁还能抓住？答不出就别改。
+**改任何参数前先问**：它守的是什么风险？调松之后谁还能抓住？无法回答则不得修改。

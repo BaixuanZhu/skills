@@ -1,12 +1,12 @@
 # 04 · 纯单测的静默陷阱（含轻量装配）
 
-收录标准：**写错后测试仍然是绿的**。会让测试变红的（`verify` 默认恰好一次、严格桩模式下的多余 stub、JUnit 4/5 混用）不收录——当场暴露，Agent 自己会改。
+收录标准：**写错后测试仍然是绿的**。会让测试变红的（`verify` 默认恰好一次、严格桩模式下的多余 stub、JUnit 4/5 混用）不收录——当场暴露，Agent 会自行修正。
 
 判断要点在 `02-writing-unit.md`。这里只写「为什么绿」和「怎么确认自己不是假绿」。改法三行能写完，不贴完整实现。
 
 ## 一、金额用 `equals`
 
-`assertEquals(new BigDecimal("90.00"), actual)`：actual 是 `90` 红，是 `90.000` 也红，报错写「expected: 90.00 but was: 90」，看不出是 scale 问题，容易被改成 `new BigDecimal("90")` 蒙过去。
+`assertEquals(new BigDecimal("90.00"), actual)`：actual 是 `90` 红，是 `90.000` 也红，报错写「expected: 90.00 but was: 90」，看不出是 scale 问题，容易被改为 `new BigDecimal("90")` 掩盖。
 
 scale 恰好一致时它是绿的——而真正要保证的是「金额固定两位小数」，这个要求被掩盖了。实现里某条分支少写一次 `setScale(2)`，测试照样绿。
 
