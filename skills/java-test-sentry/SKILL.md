@@ -22,7 +22,7 @@ description: >-
   老项目一开门禁就红一片、想加 `@SuppressFBWarnings`、`BUILD SUCCESS` 但怀疑没跑测试、
   方法体里 `new` 依赖、`LocalDateTime.now()` 取系统值、异常被吞掉、本地不复现 / 偶发失败。
   不适用：性能 / 安全测试、前端 E2E（Selenium / Playwright / Cypress）、curl 手工验证。
-version: "1.2.3"
+version: "1.2.4"
 last_verified: "2026-12-02"
 ---
 

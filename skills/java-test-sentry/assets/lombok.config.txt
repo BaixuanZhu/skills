@@ -1,4 +1,5 @@
-# 放仓库根目录（多模块也只有这一份，Lombok 自动向上查找）。
+# 复制为仓库根目录的 lombok.config（带 .txt 是为通过发布平台的文件类型校验）。
+# 多模块也只有这一份，Lombok 自动向上查找。
 # 让 Lombok 生成的代码自带 SpotBugs 豁免标记，省掉一批生成物误报。
 config.stopBubbling = true
 lombok.extern.findbugs.addSuppressFBWarnings = true
