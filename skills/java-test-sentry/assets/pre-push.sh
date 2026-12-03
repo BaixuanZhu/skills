@@ -3,6 +3,9 @@
 #   chmod +x .githooks/pre-push
 #   git config core.hooksPath .githooks
 #
+# 本文件必须是 LF 换行。CRLF 会让 bash 报错，报错内容含 $'\r' 字样，
+# 钩子静默失效且不提示——Windows 协作时把 *.sh 与 .githooks/* 声明为 eol=lf。
+#
 # L3 = 重复 L2。这里固定用 mvn，不探测 mvnd：
 # 全量测试由 fork 出去的 JVM 执行，daemon 省不到这部分，反而多背进程间通信开销。
 # （若项目实测 mvnd 更快，改成 mvnd 并把实测数字写进项目 AGENTS.md，
