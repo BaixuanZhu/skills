@@ -16,7 +16,18 @@
       },
       "category": "Engineering",
       "version": "1.2.3",
-      "description": "Java 项目测试规范：按「断言离开什么还能成立」分六档（纯单测 / 契约切片 / 替身集成 / 真实引擎专项 / 结构红线 / 静态检查），配 L1/L2/L3 节奏与四件套门禁（Spotless / SpotBugs / ArchUnit / JaCoCo）。唯一质量判据是把被测代码改坏这条断言会不会红；覆盖率只观测不设门槛，质量靠变异抓杀举证；存量冻结、增量硬拦。"
+      "description": "Java 项目测试规范：先管代码形状（可测试 / 可验证 / 可复现——依赖与时间随机走构造注入、失败要显式），再按「断言离开什么还能成立」分六档（纯单测 / 契约切片 / 替身集成 / 真实引擎专项 / 结构红线 / 静态检查），配 L1/L2/L3 节奏与四件套门禁（Spotless / SpotBugs / ArchUnit / JaCoCo）。唯一质量判据是把被测代码改坏这条断言会不会红；覆盖率只观测不设门槛，质量靠变异举证；存量冻结、增量硬拦。",
+      "keywords": [
+        "java",
+        "testing",
+        "quality-gate",
+        "junit",
+        "mockito",
+        "testcontainers",
+        "archunit",
+        "spotbugs",
+        "jacoco"
+      ]
     },
     {
       "name": "sa-token-dev",
