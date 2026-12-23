@@ -2,17 +2,17 @@
 
 **English** | [中文](./README.md)
 
-An Agent Skills suite for the **Chinese Java / Spring ecosystem**. Covers coding contracts, project testing standards with local quality gates, mainstream framework development (Sa-Token / MyBatis-Plus), and agile workflows — making AI coding assistants sharper on Chinese-team Java projects.
+An Agent Skills suite for the **Chinese Java / Spring ecosystem**. Covers coding contracts, project testing standards with local quality gates, mainstream framework and middleware development (Sa-Token / MyBatis-Plus / RabbitMQ), and agile workflows — making AI coding assistants sharper on Chinese-team Java projects.
 
 > **Note:** Skill content is written in **Chinese** (rules, references, examples). The skill descriptions that trigger an agent are also Chinese. If you work on Chinese Java codebases, this is intentional; if your stack is English-only, be aware the skills will inject Chinese context.
 
 ## Installation
 
-Two install paths are supported — **pick one**. Both ship the same skill content.
+Three install paths are supported — **pick one**. All ship the same skill content.
 
-### Option A: Claude Code (recommended)
+### Option A: Claude Code / ZCode Plugin (recommended)
 
-Each skill is a standalone plugin you install individually:
+Each skill (or suite) is a standalone plugin you install individually:
 
 ```
 /plugin marketplace add BaixuanZhu/skills
@@ -21,6 +21,8 @@ Each skill is a standalone plugin you install individually:
 ```
 
 > Plugin names are in the table below. Repeat `/plugin install <plugin-name>` for each.
+>
+> **Codex plugin**: `codex plugin marketplace add BaixuanZhu/skills` (reads `.agents/plugins/marketplace.json`).
 >
 > **Upgrading from `java-test`**: the former `java-test` plugin (`java-unit-test` + `java-integration-test`) is now merged into `java-test-sentry`; the old plugin is retired. Run `/plugin uninstall java-test` first, then install the new one.
 
@@ -42,17 +44,18 @@ npx skills add BaixuanZhu/skills
 | **java-test-sentry** | `java-test-sentry` | Project testing standards: code shape first (**testable / verifiable / reproducible** — dependencies and time/random injected, failures explicit, no swallowed exceptions), then six tiers keyed on *what the assertion depends on* (pure unit / contract slice / double-backed integration / real-engine special / structural red lines / static checks), plus L1/L2/L3 cadence and the four-gate set. The single quality test: **break the code under test — which assertion turns red?** Coverage is observed only; quality is proven by mutation kills. Legacy code is frozen, new code is blocked. Ships copy-ready assets that are harmless if misapplied (`lombok.config` / project contract template) | Judging testability while writing business code, writing or reviewing tests, deciding which tier an assertion belongs to, installing gates, onboarding legacy projects, diagnosing "all green but broken in production" |
 | **sa-token-dev** | `sa-token-dev` | Sa-Token auth framework dev assistant | Login/auth, roles & permissions, SSO, JWT, session management |
 | **mybatis-plus-dev** | `mybatis-plus-dev` | MyBatis-Plus ORM enhancement dev assistant + project seeding | CRUD, pagination, Mapper/Service layers, transactions, logical delete |
-| **agile** | `using-agile`<br>`agile-strategic`<br>`agile-backlog`<br>`agile-sprint` | Agile suite (4-in-1): entry routing → vision / C4 architecture / ADR → product backlog → sprint planning. The backlog's source of truth is `backlog.json`; the human-readable `PRODUCT-BACKLOG.md` is rendered from it. **Ships three hooks**: every turn it injects "what this step is + the rule most often skipped here" according to the project's current stage (conflict to resolve / backfill to close / vision / architecture / backlog / sprint planning / sprint running); projects without `agile-docs/` get a one-time entry hint only on planning-style prompts, so you never invoke the entry skill by hand. Writing `backlog.json` validates the structure, re-renders the view, and reconciles sprint points (no more model-computed stats, and hand-edits to the rendered file are reverted) | Greenfield project planning, iteration management, architecture decision records |
+| **rabbitmq-dev** | `mq-reliability` | MQ reliability contract: five intake questions lock down delivery guarantees, idempotency, retries & DLQ, ordering, and backlog plans — catching "all green in tests, lost/duplicate/backed-up in prod" traps (excludes broker ops and other MQ APIs) | Adding RabbitMQ / Spring AMQP, fixing lost or duplicate deliveries, designing DLQ and backlog plans |
+| **agile** | `using-agile`<br>`agile-strategic`<br>`agile-backlog`<br>`agile-sprint` | Agile suite (4-in-1; owns **What / Why / Boundary** only, delegating implementation and repo-local checks to Trellis / Harness Plan Mode): entry routing → strategy (`VISION.md` incl. project profile / `ARCHITECTURE.md` C4 + thin hard invariants / `ADR.md` + read-only derived `ADR-ACTIVE.md` / optional `UI_GLOSSARY.md`) → product backlog (single `backlog.json`, `T-/F-/C-/B-` types, `S`/`M`/`L` sizes, five statuses, Bug triage gate, separate risk/release/decision ledgers) → sprint planning (`.done.json` for single-repo; `repos.json` + 4-block self-contained task cards + slim receipts + read-only `drift` + `close` rollup for multi-repo). **Ships three hooks**: session-start status injection; per-turn 7-stage guidance (projects without `agile-docs/` get a one-time hint on planning prompts only); post-write checks on `backlog.json` / `repos.json` / `*.receipt.json` / `*.done.json` and ledgers (cross-file refs & baseline freshness). Bundled script adds `adr-active` / `drift` / `close` | Greenfield planning, multi-repo iteration coordination, ADRs, backlog & release tracking (pure code bugs go straight to execution tools) |
 
 ### Recommended layering
 
 - **Base** (near-essential): `java-standard` + `java-test-sentry`
-- **Framework boost** (match your stack): `sa-token-dev` / `mybatis-plus-dev`
-- **Agile flow** (teams): `agile` (the `using-agile` entry routes to the other three)
+- **Framework & middleware boost** (match your stack): `sa-token-dev` / `mybatis-plus-dev` / `rabbitmq-dev`
+- **Agile flow** (solo / small teams): `agile` (the `using-agile` entry routes to the other three)
 
 ## Maintenance
 
-Skill content is edited directly in `skills/<name>/`. The `plugins/<name>/` directory is a mirror for the Claude Code / ZCode plugin spec (nested `.claude-plugin/plugin.json` + `skills/<name>/`), kept in sync automatically by a pre-commit hook (`scripts/sync-plugins.mjs`), with a GitHub Actions check on push. **To change a skill, edit only `skills/`.**
+Skill content is edited directly in `skills/<name>/`. The `plugins/<name>/` directory is a mirror for the Claude Code / ZCode / Codex plugin specs (`.claude-plugin/plugin.json` + `.codex-plugin/plugin.json` + `skills/<name>/`), kept in sync with both `marketplace.json` files (`.claude-plugin/` and `.agents/plugins/`) automatically by a pre-commit hook (`scripts/sync-plugins.mjs`), with a GitHub Actions check on push. **To change a skill, edit only `skills/`** (exception: plugin-level `hooks/` and `scripts/` live only under `plugins/`).
 
 ## Testing & evaluation
 
