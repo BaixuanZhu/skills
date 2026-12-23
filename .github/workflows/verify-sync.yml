@@ -93,5 +93,5 @@ jobs:
       - name: Verify python and python3 launchers
         run: python -B tests/agile/test_launchers.py
 
-      - name: Verify delivery and require symlink coverage
-        run: python -B tests/agile/test_delivery.py
+      - name: Verify v7 agile regressions
+        run: python -B tests/agile/test_v7.py

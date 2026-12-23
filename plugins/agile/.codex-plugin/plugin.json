@@ -1,7 +1,7 @@
 {
   "name": "agile",
-  "version": "6.0.0",
-  "description": "敏捷开发套件（4 技能合一）：入口路由 + 战略层（愿景/架构/ADR）+ 产品待办 + Sprint 规划，文件驱动地做项目规划与迭代管理。附带三个 hook：按当前阶段每轮注入「下一步该做什么与该步最容易漏的铁律」、会话开始注入状态、写 backlog.json 后校验与对账。",
+  "version": "7.0.1",
+  "description": "敏捷开发套件（4 技能合一）：入口路由 + 战略层（愿景/架构/ADR/可选 UI 术语）+ 产品待办 + Sprint 规划与多仓四块任务卡/回执闭环。附带三个 hook：会话开始注入状态、每轮按阶段注入下一步与关键铁律、写 backlog.json / repos.json / *.receipt.json / *.done.json 及台账文件后校验与提醒；脚本内置 adr-active / drift / close。",
   "author": {
     "name": "BaixuanZhu",
     "email": "66127517+BaixuanZhu@users.noreply.github.com",
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "敏捷开发套件",
     "shortDescription": "文件驱动的敏捷开发套件",
-    "longDescription": "合并 4 个敏捷技能：using-agile（入口路由）、agile-strategic（愿景 + 架构 C4 + ADR）、agile-backlog（backlog.json 单一 Backlog 文件）、agile-sprint（纯规划器）。用纯文件（agile-docs/）驱动项目规划与 Sprint 迭代；三个 hook 按阶段注入下一步、会话开始注入状态、写 backlog.json 后校验与对账。",
+    "longDescription": "合并 4 个敏捷技能：using-agile（入口路由）、agile-strategic（愿景 + 架构 C4 + ADR/ADR-ACTIVE）、agile-backlog（唯一待办池 backlog.json 与风险/发布/决策台账）、agile-sprint（Sprint 规划、多仓四块任务卡、回执审阅与关轮汇总）。以纯文件（agile-docs/）驱动中枢规划，执行委派 Trellis / Harness Plan Mode；三个 hook 负责状态注入、按阶段提示下一步、写后校验与提醒，脚本内置 adr-active / drift / close。",
     "developerName": "BaixuanZhu",
     "category": "Productivity",
     "capabilities": [

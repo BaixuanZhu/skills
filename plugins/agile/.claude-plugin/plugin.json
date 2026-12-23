@@ -1,7 +1,7 @@
 {
   "name": "agile",
-  "version": "6.0.0",
-  "description": "敏捷开发套件（4 技能合一）：入口路由 + 战略层（愿景/架构/ADR）+ 产品待办 + Sprint 规划，文件驱动地做项目规划与迭代管理。附带三个 hook：按当前阶段每轮注入「下一步该做什么与该步最容易漏的铁律」、会话开始注入状态、写 backlog.json 后校验与对账。",
+  "version": "7.0.1",
+  "description": "敏捷开发套件（4 技能合一）：入口路由 + 战略层（愿景/架构/ADR/可选 UI 术语）+ 产品待办 + Sprint 规划与多仓四块任务卡/回执闭环。附带三个 hook：会话开始注入状态、每轮按阶段注入下一步与关键铁律、写 backlog.json / repos.json / *.receipt.json / *.done.json 及台账文件后校验与提醒；脚本内置 adr-active / drift / close。",
   "author": {
     "name": "BaixuanZhu",
     "email": "66127517+BaixuanZhu@users.noreply.github.com"

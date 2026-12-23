@@ -39,19 +39,22 @@ cat > "$WORK/agile-docs/backlog.json" <<'JSON'
       "id": 1,
       "title": "基础",
       "items": [
-        {"id": "T-001", "title": "支持 A | B 双写", "type": "技术", "points": 3,
-         "priority": "Must", "status": "待办", "confirmed": false}
+        {"id": "T-001", "title": "支持 A | B 双写", "type": "技术", "size": "M",
+         "priority": "Must", "status": "待开发", "confirmed": false}
       ]
     }
   ]
 }
 JSON
-check "stats 全量重算" "1" "$(run stats | grep -c '条目：1 条 / 3 点')"
+check "stats 全量重算" "1" "$(run stats | grep -c '条目：1 条（S=0 / M=1 / L=0）')"
 
-# ③ 只有 ID 没有标题的 Sprint 清单行不能被丢掉（否则对账网少一个洞）
+# ③ 只有 ID 没有标题的 Sprint 清单行不能被丢掉（否则对账网少一个洞）；数字括号忽略
 check "只写 ID 的清单行仍参与对账" "[('T-001', None)]" \
   "$(cd "$PLUGIN/scripts" && "$PY" -c "
 import agile; print(agile.parse_sprint_items('- T-001\n'))")"
+check "数字括号被忽略且字母尺码被提取" "[('T-001', None), ('T-002', 'M')]" \
+  "$(cd "$PLUGIN/scripts" && "$PY" -c "
+import agile; print(agile.parse_sprint_items('- T-001 旧行 (3)\n- T-002 新行 (M)\n'))")"
 
 # ④ 未引用的函数：重构后不应该再出现
 check "无未引用函数" "无" \
@@ -72,22 +75,32 @@ printf '旧渲染产物残留\n' > "$WORK/agile-docs/PRODUCT-BACKLOG.md"
 check "遗留 md 不算问题" "0" "$(run check >/dev/null 2>&1; echo $?)"
 check "遗留 md 提示可删" "1" "$(run check 2>&1 | grep -c '已不再生成')"
 
-# ⑦ 非法结构必须 exit 1，不能静默通过
-(cd "$WORK" && "$PY" -c "
+# ⑦ 非法 size 必须 exit 1（整数 / 布尔 / 非法字母），不能静默通过
+for bad_val in '3' 'True' 'False' '"XL"'; do
+  (cd "$WORK" && "$PY" -c "
 import json
 p='agile-docs/backlog.json'; d=json.load(open(p,encoding='utf-8'))
-d['phases'][0]['items'][0]['points']=0
+d['phases'][0]['items'][0]['size']=$bad_val
 json.dump(d,open(p,'w',encoding='utf-8'),ensure_ascii=False)")
-check "points=0 被判错" "1" "$(run check >/dev/null 2>&1; echo $?)"
+  check "size=$bad_val 被判错" "1" "$(run check >/dev/null 2>&1; echo $?)"
+  check "size=$bad_val 报错信息明确" "1" "$(run check 2>&1 | grep -c 'size 必须是 S/M/L')"
+done
 
-# ⑧ 布尔是 int 的子类：`"points": true` 不能被当成 1 点放行
+# ⑧ 已废弃字段 points（即使 size 合法）必须触发规范告警并 exit 1，随后恢复干净基线
 (cd "$WORK" && "$PY" -c "
 import json
 p='agile-docs/backlog.json'; d=json.load(open(p,encoding='utf-8'))
-d['phases'][0]['items'][0]['points']=True
+d['phases'][0]['items'][0]['size']='M'
+d['phases'][0]['items'][0]['points']=3
 json.dump(d,open(p,'w',encoding='utf-8'),ensure_ascii=False)")
-check "points=true 被判错" "1" "$(run check >/dev/null 2>&1; echo $?)"
-check "报的是点数不是斐波那契" "1" "$(run check 2>&1 | grep -c 'points 必须是正整数')"
+check "废弃字段 points 触发 exit 1" "1" "$(run check >/dev/null 2>&1; echo $?)"
+check "废弃字段 points 告警明确" "1" "$(run check 2>&1 | grep -c '含已废弃字段 points')"
+(cd "$WORK" && "$PY" -c "
+import json
+p='agile-docs/backlog.json'; d=json.load(open(p,encoding='utf-8'))
+d['phases'][0]['items'][0].pop('points', None)
+d['phases'][0]['items'][0]['size']='M'
+json.dump(d,open(p,'w',encoding='utf-8'),ensure_ascii=False)")
 
 # ⑨ 键值行拆分：两种冒号比位置、不比固定优先级。
 #    闭环注记把状态行写成 `- 状态: 已关闭（执行结果来源：…）`，旧实现先按全角
@@ -193,8 +206,8 @@ AGING_RESULT="$(cd "$PLUGIN/scripts" && "$PY" - <<'PY'
 from datetime import date
 import agile
 
-def item(ident, created=None, status="待办", priority="Could", reviewed=None):
-    row = {"id": ident, "title": ident, "type": "功能", "points": 1,
+def item(ident, created=None, status="待开发", priority="Could", reviewed=None):
+    row = {"id": ident, "title": ident, "type": "功能", "size": "S",
            "priority": priority, "status": status, "confirmed": True}
     if created is not None:
         row["created_at"] = created
@@ -218,8 +231,8 @@ items = [
 ]
 data = {"phases": [{"id": 1, "title": "测试", "items": items}]}
 sprints = [
-    (None, "sprint-001", {"状态": "已关闭"}, [("F-002", 1)]),
-    (None, "sprint-002", {"状态": "规划完成"}, [("F-008", 1)]),
+    (None, "sprint-001", {"状态": "已关闭"}, [("F-002", "S")]),
+    (None, "sprint-002", {"状态": "规划完成"}, [("F-008", "S")]),
 ]
 today = date(2026, 11, 2)
 report = agile.collect_backlog_age(data, sprints, today)
@@ -274,15 +287,15 @@ live = root / "sprints"
 docs.mkdir()
 (live / "archive").mkdir(parents=True)
 backlog = {"schema": 1, "phases": [{"id": 1, "title": "归档", "items": [
-    {"id": "T-100", "title": "曾纳入已归档 Sprint", "type": "技术", "points": 2,
-     "priority": "Should", "status": "待办", "confirmed": True,
+    {"id": "T-100", "title": "曾纳入已归档 Sprint", "type": "技术", "size": "S",
+     "priority": "Should", "status": "待开发", "confirmed": True,
      "created_at": "2026-01-01", "planned_sprints": ["005"]},
-    {"id": "T-101", "title": "从未纳入", "type": "功能", "points": 1,
-     "priority": "Could", "status": "待办", "confirmed": True, "created_at": "2026-01-01"},
+    {"id": "T-101", "title": "从未纳入", "type": "功能", "size": "S",
+     "priority": "Could", "status": "待开发", "confirmed": True, "created_at": "2026-01-01"},
 ]}]}
 (docs / "backlog.json").write_text(json.dumps(backlog, ensure_ascii=False), encoding="utf-8")
 closed = live / "sprint-005-20260901.md"
-closed.write_text("- 状态: 已关闭\n- 周期: 2026-W36\n\n## 任务清单\n- T-100 [2]\n", encoding="utf-8")
+closed.write_text("- 状态: 已关闭\n- 周期: 2026-W36\n\n## 任务清单\n- T-100 (S)\n", encoding="utf-8")
 today = date(2026, 11, 2)
 
 results = []
@@ -343,6 +356,7 @@ check "归档后迟到回填仍判 backfill" "1" \
 out=$(printf '{"tool_input":{"file_path":"%s/sprints/archive/sprint-005-20260901.md"}}' "$ARCH_ROOT" \
       | "$PY" "$PLUGIN/scripts/agile.py" hook-post-write)
 check "写 archive 路径 hook 无输出" "" "$out"
+rm -rf "$ARCH_ROOT"
 
 # ⑲ 旧格式 .done.yaml 迁移检测：脚本不再解析 YAML，但必须看见旧文件（含归档）并报
 #     转写，不能静默忽略——否则升级后旧回填与归档历史凭空消失。新格式照常进闭环。

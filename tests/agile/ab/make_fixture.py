@@ -1,7 +1,8 @@
 """AB 实验 fixture 生成：保证各组的文件完全一致，唯一差异是注入文本。
 
-每步都校验，任何一个目录文件清单不同就直接报错，不让不一致的 fixture 进入测试。
+每步都校验，任何一个目录文件清单或 backlog.json 校验失败就直接报错，不让不一致的 fixture 进入测试。
 """
+import hashlib
 import json
 import pathlib
 import shutil
@@ -38,7 +39,7 @@ def build(stage: str, name: str) -> None:
     if (SRC / stage / "sprints").is_dir():
         shutil.copytree(SRC / stage / "sprints", dst / "sprints")
 
-    # 第一阶段全部确认：否则 sprint 场景无一条可取，容量问题被遮蔽
+    # 第一阶段全部确认：否则 sprint 场景无一条可取，规模/范围问题被遮蔽
     p = dst / "agile-docs" / "backlog.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     for item in data["phases"][0]["items"]:
@@ -47,27 +48,31 @@ def build(stage: str, name: str) -> None:
             item["priority"] = "Should"
     p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # 渲染：让所有组都有 PRODUCT-BACKLOG.md，指纹与 json 一致
+    # v7 已移除 PRODUCT-BACKLOG.md render，改用 stats 确认 backlog.json 可正常读取统计
     r = subprocess.run(
-        [sys.executable, str(AGILE), "render", str(dst)],
-        capture_output=True, text=True,
+        [sys.executable, "-B", str(AGILE), "stats", str(dst)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if r.returncode != 0:
-        raise SystemExit(f"render 失败 {name}: {r.stderr}")
+        raise SystemExit(f"stats 失败 {name}: {r.stdout}\n{r.stderr}")
 
 
-def fingerprint_check(name: str) -> None:
-    import hashlib
-    import re
+def backlog_digest(name: str) -> str:
     root = OUT / name
     data = json.loads((root / "agile-docs" / "backlog.json").read_text(encoding="utf-8"))
-    fp = hashlib.sha256(
-        json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    if data.get("schema") != 2:
+        raise SystemExit(f"{name}: backlog.json schema 不是 2（当前 {data.get('schema')!r}）")
+    for phase in data.get("phases") or []:
+        for item in phase.get("items") or []:
+            if "points" in item or "repo" in item:
+                raise SystemExit(f"{name}: {item.get('id')} 仍含已废弃字段 points/repo")
+            if item.get("size") not in ("S", "M", "L"):
+                raise SystemExit(f"{name}: {item.get('id')} size 非法：{item.get('size')!r}")
+            if "refs" in item and not isinstance(item["refs"], list):
+                raise SystemExit(f"{name}: {item.get('id')} refs 必须是数组")
+    return hashlib.sha256(
+        json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:16]
-    md = (root / "agile-docs" / "PRODUCT-BACKLOG.md").read_text(encoding="utf-8")
-    m = re.search(r"backlog-sha256:\s*([0-9a-f]+)", md)
-    if not m or m.group(1) != fp:
-        raise SystemExit(f"{name}: md 指纹不一致")
 
 
 def manifest(name: str) -> list[str]:
@@ -80,25 +85,25 @@ def manifest(name: str) -> list[str]:
 
 def main() -> None:
     print(f"fixture 输出目录：{OUT}")
-    all_names = []
+    digests: dict[str, str] = {}
     for stage, names in GROUPS.items():
         for n in names:
             build(stage, n)
-            all_names.append(n)
+            digests[n] = backlog_digest(n)
 
-    for n in all_names:
-        fingerprint_check(n)
-
-    # 只在同一场景内比较：两个场景本来就该有不同的初始文件
+    # 只在同一场景内比较：两个场景本来就该有不同的初始文件与 backlog 内容
     for stage, names in GROUPS.items():
         ref = manifest(names[0])
+        ref_digest = digests[names[0]]
         for n in names[1:]:
             other = manifest(n)
             if other != ref:
                 raise SystemExit(
                     f"[{stage}] 文件清单不一致 {n}:\n  多 {set(other)-set(ref)}\n  少 {set(ref)-set(other)}"
                 )
-        print(f"[{stage}] {len(names)} 组一致，{len(ref)} 个文件")
+            if digests[n] != ref_digest:
+                raise SystemExit(f"[{stage}] backlog.json 摘要不一致：{names[0]}={ref_digest} vs {n}={digests[n]}")
+        print(f"[{stage}] {len(names)} 组一致，{len(ref)} 个文件，backlog={ref_digest}")
         for f in ref:
             print("   ", f)
 

@@ -9,9 +9,9 @@
           "id": "F-060",
           "title": "早期立项的 Could 条目",
           "type": "功能",
-          "points": 2,
+          "size": "S",
           "priority": "Could",
-          "status": "待办",
+          "status": "待开发",
           "confirmed": true,
           "created_at": "2020-01-01"
         },
@@ -19,19 +19,20 @@
           "id": "F-061",
           "title": "已完成条目不进入长期待办",
           "type": "功能",
-          "points": 1,
+          "size": "S",
           "priority": "Must",
           "status": "已完成",
           "confirmed": true,
-          "created_at": "2020-01-01"
+          "created_at": "2020-01-01",
+          "detail": ["摘要：fixture 已完成"]
         },
         {
           "id": "F-062",
           "title": "活跃 Sprint 条目不重复提醒",
           "type": "功能",
-          "points": 1,
+          "size": "S",
           "priority": "Should",
-          "status": "待办",
+          "status": "待开发",
           "confirmed": true,
           "created_at": "2020-01-01"
         }

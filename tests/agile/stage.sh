@@ -28,16 +28,17 @@ expect() {  # expect <目录> <期望阶段> <期望包含的词>
 expect empty      "没有 agile-docs"     "新项目"
 expect init       "阶段：init"          "战略层未起步"
 expect arch       "阶段：architecture"  "阶段 B"
-expect backlog    "阶段：backlog"       "待办池没有"
-expect sprint     "阶段：sprint"        "容量三项"
+expect backlog    "阶段：backlog"       "待办池为空或已耗尽"
+expect sprint     "阶段：sprint"        "Sprint 目标"
 expect active     "阶段：active"        "Sprint 进行中"
 expect backfill   "阶段：backfill"      "未闭环回填"
 expect conflict   "阶段：conflict"      "有冲突待裁决"
 
 # 池耗尽边界：条目全部「已完成」时撑不起 Sprint（agile-sprint §0 取条前置），
 # 应落回 backlog 段提示补池；但有进行中 Sprint 时进行中比建池靠前，仍判 active。
-expect exhausted  "阶段：backlog"       "待办池没有"
+expect exhausted  "阶段：backlog"       "待办池为空或已耗尽"
 expect active_dry "阶段：active"        "Sprint 进行中"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -56,8 +56,8 @@ W1=$(mkproj snap)
 W2="$WORK/neg"; mkdir -p "$W2/agile-docs"
 cat > "$W2/agile-docs/backlog.json" <<'JSON'
 {"schema": 1, "phases": [{"id": 1, "title": "新池", "items": [
-  {"id": "F-070", "title": "近期条目", "type": "功能", "points": 2,
-   "priority": "Should", "status": "待办", "confirmed": true, "created_at": "2026-10-15"}
+  {"id": "F-070", "title": "近期条目", "type": "功能", "size": "S",
+   "priority": "Should", "status": "待开发", "confirmed": true, "created_at": "2026-10-15"}
 ]}]}
 JSON
 W3="$WORK/none"; mkdir -p "$W3"   # 有目录但没有 backlog：快照应为 None

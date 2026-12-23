@@ -29,7 +29,7 @@
 | status | ✅ | 活跃 / 已发生 / 已解除 / 已接受 |
 | impact | ✅ | 一句话后果（语义描述，不打分） |
 | response | — | 应对措施一句话 |
-| hit_ref | — | 已发生时转出的条目 ID（T-/F-/B-）；status=已发生 后必填 |
+| hit_ref | — | 已发生时转出的条目 ID（T-/F-/C-/B-）；status=已发生 后必填 |
 | basis | — | 来源标注（用户给出 / agent 推断） |
 | created_at | ✅ | 登记日期，ISO `YYYY-MM-DD` |
 
@@ -51,7 +51,7 @@
 
 转条目（status → 已发生时）：
 
-1. 在 `backlog.json` 建对应条目（按内容判 T-/F-/B-）
+1. 在 `backlog.json` 建对应条目（按内容判 T-/F-/C-/B-）
 2. 风险 `status` 改「已发生」、`hit_ref` 填新条目 ID
 3. 条目 `basis` 注明「来源：风险 R-NNN」
 

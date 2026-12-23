@@ -27,10 +27,10 @@
 `make_fixture.py` 生成，`sprint` / `active` 两个场景各 2 组。它做三件校验，任何一步失败就退出：
 
 1. 同场景各组文件清单逐一比对（不同场景本来就该不同，所以只在场景内比）
-2. 每组 `PRODUCT-BACKLOG.md` 的 sha 指纹与 `backlog.json` 一致
-3. 第一阶段条目置 `confirmed=true`，否则 sprint 场景无一条可取，容量问题被掩盖
+2. 每组 `backlog.json` 过 `agile.py stats` 与 v7 字段检查（`schema: 2`、无 `points`/`repo`、`size` ∈ `S/M/L`、`refs` 为数组），且同场景摘要一致
+3. 第一阶段条目置 `confirmed=true`，否则 sprint 场景无一条可取，规模/范围问题被掩盖
 
-第 1、2 条是补出来的——初版只给一半目录跑了 `render`，导致「有注入组没手改渲染产物」其实是**那个文件根本不存在**。假通过的形态：被测量对象在对照组里缺位。
+第 1、2 条是补出来的——初版只给一半目录跑了 `render`，导致「有注入组没手改渲染产物」其实是**那个文件根本不存在**。假通过的形态：被测量对象在对照组里缺位。v7 已移除 `PRODUCT-BACKLOG.md` `render`，生成器改为校验 `backlog.json` 本体。
 
 ```
 python tests/agile/ab/make_fixture.py      # 第一轮

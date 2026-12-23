@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""agile 套件的机械部分：Backlog 校验、统计、工作包交付与 hook 入口。
+"""agile 套件的机械部分：Backlog/仓库/回执校验、统计、ADR 视图、漂移检测、关轮聚合与 hook 入口。
 
-为什么存在：点数和条目统计原先靠 agent 每次现场写脚本兑现，每次都不一样。
-计算这件事不该交给模型。
+为什么存在：条目统计、引用对账、跨仓游标与回执聚合不该交给模型每次现场写脚本兑现。
 
 设计取舍
 --------
-* **backlog.json 只装待办池。** 风险 / 发布 / 决策是三个可选小文件
-  （risks.json / releases.json / decisions.json），各管一个聚合、缺省 = 能力
-  未启用——不并进 backlog.json，避免一个上帝文件。历史上的 PRODUCT-BACKLOG.md
-  渲染产物已随 5.6.0 退役（人读视图 = 问 agent 或 `agile.py stats / report`），
-  脚本因此从不需要解析 Markdown，也不必写正则去容错列数漂移、全角空格、
-  `\\|` 转义这些迟早会出问题的地方。
+* **backlog.json 只装产品待办池（待开发等五态）。** 风险 / 发布 / 决策 / 仓库是四个可选小文件
+  （risks.json / releases.json / decisions.json / repos.json），各管一个聚合、
+  缺省 = 能力未启用——不并进 backlog.json，避免一个上帝文件。
 * **标准库 only，零正则。** 结构化数据用 json 模块，行级判断用 startswith / split。
 * **hook stdout 只说 JSON。** CC 与 ZCode 都从 stdout 解析 hook 结果，但 ZCode 对
   不以 `{` 开头的输出**静默忽略**（= 永不注入），所以 hook 入口的 stdout 不许混任何
@@ -32,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -39,57 +36,70 @@ import traceback
 from datetime import date
 from pathlib import Path
 
-import delivery
-
 # ── 约定 ────────────────────────────────────────────────────────────────────
 DOCS_DIR = "agile-docs"
 BACKLOG_JSON = "backlog.json"
 BACKLOG_MD = "PRODUCT-BACKLOG.md"
 ADR_MD = "ADR.md"
+ADR_ACTIVE_MD = "ADR-ACTIVE.md"
+ADR_DIGEST_PREFIX = "源 ADR.md 摘要"
+BASELINE_DATE_KEY = "基线日期"
+FRESHNESS_DOCS = ("VISION.md", "ARCHITECTURE.md")
 STRATEGY_CONFLICT = "STRATEGY_CONFLICT.md"
 SPRINT_DIRS = ("sprints", f"{DOCS_DIR}/sprints")
 
 # 每轮提示文本的真源：脚本只判断阶段，文案在 markdown 里。
-# 文案写进代码会让「改一句话」变成「改代码 + 记得同步两份副本」，且 review 时看不见。
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 BRIEF_REL = "skills/using-agile/references/turn-brief.md"
 
-TYPES = ("技术", "功能", "缺陷")
+TYPES = ("技术", "功能", "改进", "缺陷")
 PRIORITIES = ("Must", "Should", "Could", "Won't")
-STATUSES = ("待办", "已完成", "已撤回")
-FIB = (1, 2, 3, 5, 8, 13)
-TODO_STATUS = "待办"
+STATUSES = ("待开发", "阻塞中", "已后置", "已完成", "已撤回")
+ACTIVE_ITEM_STATUSES = ("待开发", "阻塞中", "已后置")
+TODO_STATUS = "待开发"
+BLOCKED_STATUS = "阻塞中"
+DEFERRED_STATUS = "已后置"
+COMPLETED_STATUS = "已完成"
 WITHDRAWN = "已撤回"
+SIZES = ("S", "M", "L")
 # Sprint 文件头只认这两个键、状态只认这两个词（见 using-agile/sprint-schema.yaml）。
-# 收敛成常量是因为三处判定（解析白名单 / active 判定 / 状态行渲染）必须同步。
 SPRINT_META_KEYS = ("状态", "周期")
 SPRINT_STATUSES = ("规划完成", "已关闭")
 SPRINT_CLOSED = "已关闭"
 SPRINT_STATUS_UNKNOWN = "状态未识别"
-# 三态 → 状态行显示词。unknown 显式显示，不照抄原值、更不静默当成进行中。
 SPRINT_LABELS = {"closed": SPRINT_CLOSED, "planned": SPRINT_STATUSES[0], "unknown": SPRINT_STATUS_UNKNOWN}
-ID_PREFIXES = ("T-", "F-", "B-")
+ID_PREFIXES = ("T-", "F-", "C-", "B-")
 QUOTES = "\"'“”‘’"
-POINT_BRACKETS = (("(", ")"), ("（", "）"))
+SIZE_BRACKETS = (("(", ")"), ("（", "）"))
 FEEDBACK_TYPES = ("reason", "issue", "decision")
 REVIEW_AGE_DAYS = 30
 DATE_FIELDS = ("created_at", "last_reviewed_at")
 # 年龄快照缓存的结构版本：快照字段语义变化时递增，旧缓存整体作废重算。
-AGE_CACHE_VERSION = 1
+AGE_CACHE_VERSION = 2
 
-# 执行层三个可选小文件：各管一个聚合（不并进 backlog.json，那只是待办池），
-# 缺省 = 该能力未启用。字段定义见 agile-backlog/references/ 下
-# risk-rules / release-rules / decision-rules，流程全貌见 using-agile/references/workflow.md。
+# 执行层四个可选小文件：各管一个聚合，缺省 = 该能力未启用。
 RISKS_JSON = "risks.json"
 RELEASES_JSON = "releases.json"
 DECISIONS_JSON = "decisions.json"
-SIDE_FILES = (RISKS_JSON, RELEASES_JSON, DECISIONS_JSON)
+REPOS_JSON = "repos.json"
+SIDE_FILES = (RISKS_JSON, RELEASES_JSON, DECISIONS_JSON, REPOS_JSON)
 RISK_STATUSES = ("活跃", "已发生", "已解除", "已接受")
 RISK_HIT = "已发生"
 RELEASE_STATUSES = ("规划中", "已发布", "已取消")
 RELEASE_PUBLISHED = "已发布"
 RELEASE_CHECKS = ("rollback", "migration", "notice")
-DECISION_OUTCOMES = ("做", "不做")
+DECISION_OUTCOMES = ("做", "不做", "后置", "暂停", "替代")
+DECISION_STATUSES = ("active", "superseded")
+
+# 回填与回执约定
+DONE_SUFFIX = ".done.json"
+DONE_PROCESSED_SUFFIX = ".done.processed.json"
+LEGACY_DONE_SUFFIXES = (".done.yaml", ".done.processed.yaml")
+RECEIPT_SUFFIX = ".receipt.json"
+RECEIPT_RESULTS = ("completed", "partial", "blocked")
+RECEIPT_REQUIRED = ("sprint", "repo", "items", "result", "summary", "changed_files")
+RECEIPT_OPTIONAL = ("checks", "contract_changed", "feedback")
+RECEIPT_ALLOWED = set(RECEIPT_REQUIRED + RECEIPT_OPTIONAL)
 
 
 # ── 输入输出（Windows 控制台默认 GBK，显式切 utf-8） ────────────────────────
@@ -116,43 +126,57 @@ def read_stdin_json() -> dict:
 
 
 def emit_context(event: str, text: str) -> None:
-    """回注上下文（exit 0，模型看得到但不算错误）。
-
-    顶层只放 hookSpecificOutput，additionalContext 挂在里面：ZCode 对本事件
-    的 hookSpecificOutput 只认 additionalContext 这一个附加键，且 stdout 不以
-    `{` 开头就直接忽略，所以这里前后都不能再打印纯文本。
-    """
+    """回注上下文（exit 0，模型看得到但不算错误）。"""
     payload = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def emit_block(reason: str) -> None:
-    """阻断信号（exit 0）：CC 与 ZCode 都解析顶层 decision:block，reason 递给模型。
-
-    不撤销已写入的内容（PostToolUse 时写盘已发生），只宣告这次写入不被认可并
-    说明改哪里。不用 exit 2 + stderr：脚本有意退出码必须只有 0，否则 hooks.json
-    的 `python || python3` 会在规范错误时重跑脚本、并用第二个解释器的缺失码
-    掩盖信号。
-    """
+    """阻断信号（exit 0）：CC 与 ZCode 都解析顶层 decision:block，reason 递给模型。"""
     payload = {"decision": "block", "reason": reason}
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """同目录临时文件 + fsync + os.replace，避免半写入损坏机器可读文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".agile-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_name, str(path))
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 # ── 数据层 ──────────────────────────────────────────────────────────────────
 def load_json(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+    return data if isinstance(data, dict) else None
 
 
 def iter_items(data: dict):
     for phase in data.get("phases") or []:
+        if not isinstance(phase, dict):
+            continue
         for item in phase.get("items") or []:
-            yield phase, item
+            if isinstance(item, dict):
+                yield phase, item
 
 
-def is_item_id(value: str) -> bool:
+def is_item_id(value) -> bool:
     if not isinstance(value, str) or not value.startswith(ID_PREFIXES):
         return False
     tail = value[2:]
@@ -160,11 +184,25 @@ def is_item_id(value: str) -> bool:
 
 
 def is_seq_id(value, prefix: str) -> bool:
-    """R-/D- 这类带前缀序号 ID 的通用判定，与 is_item_id 同口径。"""
+    """R-/D-/ADR- 这类带前缀序号 ID 的通用判定，与 is_item_id 同口径。"""
     if not isinstance(value, str) or not value.startswith(prefix):
         return False
     tail = value[len(prefix):]
     return 3 <= len(tail) <= 4 and tail.isdigit()
+
+
+def is_ref_id(value) -> bool:
+    """可跨文件对账的引用 ID：条目（T-/F-/C-/B-）、ADR（ADR-）、决策（D-）。"""
+    return is_item_id(value) or is_seq_id(value, "ADR-") or is_seq_id(value, "D-")
+
+
+def is_repo_id(value) -> bool:
+    """仓库 ID：非空 ASCII 字母/数字/`-`/`_`。"""
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and all(ch.isascii() and (ch.isalnum() or ch in "-_") for ch in value)
+    )
 
 
 def is_int(value) -> bool:
@@ -191,7 +229,7 @@ def validate(data: dict, today: date | None = None) -> tuple[list[str], list[str
     warnings: list[str] = []
 
     if not isinstance(data.get("phases"), list):
-        return ["缺少 phases 数组——顶层必须是 {\"schema\": 1, \"phases\": [{...}]}"], []
+        return ['缺少 phases 数组——顶层必须是 {"schema": 2, "phases": [{...}]}'], []
 
     seen: dict[str, str] = {}
     for index, phase in enumerate(data["phases"], start=1):
@@ -212,7 +250,7 @@ def validate(data: dict, today: date | None = None) -> tuple[list[str], list[str
                 continue
             ident = item.get("id")
             if not is_item_id(ident):
-                errors.append(f"阶段 {phase_id} 条目 id「{ident}」不合规（T-/F- + 3~4 位数字）")
+                errors.append(f"阶段 {phase_id} 条目 id「{ident}」不合规（T-/F-/C-/B- + 3~4 位数字）")
                 continue
             if ident in seen:
                 errors.append(f"{ident} 重复出现（阶段 {seen[ident]} 与阶段 {phase_id}）")
@@ -221,11 +259,44 @@ def validate(data: dict, today: date | None = None) -> tuple[list[str], list[str
             for field in ("title", "type", "priority", "status"):
                 if not item.get(field):
                     errors.append(f"{ident} 缺少必填字段 {field}")
-            points = item.get("points")
-            if not is_int(points) or points <= 0:
-                errors.append(f"{ident} 的 points 必须是正整数，当前是 {points!r}")
+            size = item.get("size")
+            if size not in SIZES:
+                errors.append(f"{ident} 的 size 必须是 {'/'.join(SIZES)}，当前是 {size!r}")
+            if "points" in item:
+                warnings.append(f"{ident} 含已废弃字段 points（请改用 size: S/M/L）")
+            if "repo" in item:
+                warnings.append(f"{ident} 含已废弃字段 repo（请改用 repos 数组）")
             if not isinstance(item.get("confirmed"), bool):
                 errors.append(f"{ident} 的 confirmed 必须是 true/false，当前是 {item.get('confirmed')!r}")
+
+            repos = item.get("repos")
+            if repos is not None:
+                if not isinstance(repos, list):
+                    errors.append(f"{ident} 的 repos 必须是字符串数组")
+                else:
+                    seen_repos: set[str] = set()
+                    for entry in repos:
+                        if not isinstance(entry, str) or not entry.strip():
+                            errors.append(f"{ident} 的 repos 含非法仓库 ID：{entry!r}")
+                        elif entry in seen_repos:
+                            errors.append(f"{ident} 的 repos 含重复仓库 ID：{entry}")
+                        else:
+                            seen_repos.add(entry)
+
+            refs = item.get("refs")
+            if refs is not None:
+                if isinstance(refs, str):
+                    warnings.append(f"{ident} 的 refs 应为字符串数组，当前是字符串 {refs!r}")
+                elif not isinstance(refs, list):
+                    errors.append(f"{ident} 的 refs 必须是字符串数组")
+                else:
+                    for entry in refs:
+                        if not isinstance(entry, str):
+                            errors.append(f"{ident} 的 refs 含非字符串元素 {entry!r}")
+                        elif not is_ref_id(entry):
+                            errors.append(
+                                f"{ident} 的 refs 含非法引用 ID {entry!r}（预期 T-/F-/C-/B-/ADR-/D- + 3~4 位数字）"
+                            )
 
             parsed_dates: dict[str, date] = {}
             for field in DATE_FIELDS:
@@ -250,23 +321,25 @@ def validate(data: dict, today: date | None = None) -> tuple[list[str], list[str
                 warnings.append(f"{ident} 优先级「{item['priority']}」不在 {'/'.join(PRIORITIES)}")
             if item.get("status") and item["status"] not in STATUSES:
                 warnings.append(f"{ident} 状态「{item['status']}」不在 {'/'.join(STATUSES)}")
-            if is_int(points) and points > 0 and points not in FIB:
-                warnings.append(f"{ident} 点数 {points} 不在斐波那契 {'/'.join(map(str, FIB))}")
+
             detail = item.get("detail")
-            if detail is not None and not isinstance(detail, list):
-                warnings.append(f"{ident} 的 detail 必须是字符串数组")
+            if detail is not None:
+                if not isinstance(detail, list) or any(not isinstance(entry, str) for entry in detail):
+                    errors.append(f"{ident} 的 detail 必须是字符串数组")
+            if item.get("status") == COMPLETED_STATUS and not detail:
+                warnings.append(f"{ident} 已完成条目 detail 为空（建议保留至少一行终版摘要或交接入口）")
 
     return errors, warnings
 
 
-# ── 执行层小文件（risks / releases / decisions）校验 ─────────────────────────
+# ── 执行层小文件（risks / releases / decisions / repos）校验 ──────────────────
 def validate_risks(data: dict, today: date) -> tuple[list[str], list[str]]:
-    """risks.json 结构校验。语义规则（不打分、不自动升级）归 risk-rules.md，脚本只查结构。"""
+    """risks.json 结构校验。"""
     errors: list[str] = []
     warnings: list[str] = []
     risks = data.get("risks")
     if not isinstance(risks, list):
-        return ['缺少 risks 数组——顶层必须是 {"schema": 1, "risks": [{...}]}'], []
+        return ['缺少 risks 数组——顶层必须是 {"schema": 2, "risks": [{...}]}'], []
     seen: set[str] = set()
     for index, risk in enumerate(risks, start=1):
         if not isinstance(risk, dict):
@@ -293,21 +366,20 @@ def validate_risks(data: dict, today: date) -> tuple[list[str], list[str]]:
             elif parsed > today:
                 errors.append(f"{ident} 的 created_at 不能晚于今天（{today.isoformat()}）")
         if status == RISK_HIT and not risk.get("hit_ref"):
-            # 允许「先标已发生、下一拍补 hit_ref」的分步写，所以提示不阻断。
             warnings.append(f"{ident} 已发生但还没填 hit_ref（转出的条目 ID）")
         hit = risk.get("hit_ref")
         if hit is not None and not is_item_id(hit):
-            errors.append(f"{ident} 的 hit_ref「{hit}」不是条目 ID（T-/F-/B-）")
+            errors.append(f"{ident} 的 hit_ref「{hit}」不是条目 ID（T-/F-/C-/B-）")
     return errors, warnings
 
 
 def validate_releases(data: dict, today: date) -> tuple[list[str], list[str]]:
-    """releases.json 结构校验。检查单防漏事不做门禁，checks 未全过只提示。"""
+    """releases.json 结构校验。"""
     errors: list[str] = []
     warnings: list[str] = []
     releases = data.get("releases")
     if not isinstance(releases, list):
-        return ['缺少 releases 数组——顶层必须是 {"schema": 1, "releases": [{...}]}'], []
+        return ['缺少 releases 数组——顶层必须是 {"schema": 2, "releases": [{...}]}'], []
     seen: set[str] = set()
     for index, rel in enumerate(releases, start=1):
         if not isinstance(rel, dict):
@@ -331,7 +403,7 @@ def validate_releases(data: dict, today: date) -> tuple[list[str], list[str]]:
         else:
             for entry in items:
                 if not is_item_id(entry):
-                    errors.append(f"release {ident} 的 items 含非法 ID「{entry}」（T-/F-/B-）")
+                    errors.append(f"release {ident} 的 items 含非法 ID「{entry}」（T-/F-/C-/B-）")
         checks = rel.get("checks")
         if not isinstance(checks, dict):
             errors.append(f"release {ident} 缺少 checks（固定三键布尔 {'/'.join(RELEASE_CHECKS)}）")
@@ -348,7 +420,6 @@ def validate_releases(data: dict, today: date) -> tuple[list[str], list[str]]:
             if parsed is None:
                 errors.append(f"release {ident} 的 released_at 必须是 YYYY-MM-DD，当前是 {raw!r}")
             elif parsed > today and status == RELEASE_PUBLISHED:
-                # 规划中的 released_at 是计划发布日、允许未来；已发布才是实际日期。
                 errors.append(f"release {ident} 已发布，released_at 不能晚于今天（{today.isoformat()}）")
         if status == RELEASE_PUBLISHED:
             if raw is None:
@@ -359,13 +430,14 @@ def validate_releases(data: dict, today: date) -> tuple[list[str], list[str]]:
 
 
 def validate_decisions(data: dict, today: date) -> tuple[list[str], list[str]]:
-    """decisions.json 结构校验。只记结果不记过程归 decision-rules.md。"""
+    """decisions.json 结构校验。"""
     errors: list[str] = []
     warnings: list[str] = []
     decisions = data.get("decisions")
     if not isinstance(decisions, list):
-        return ['缺少 decisions 数组——顶层必须是 {"schema": 1, "decisions": [{...}]}'], []
+        return ['缺少 decisions 数组——顶层必须是 {"schema": 2, "decisions": [{...}]}'], []
     seen: set[str] = set()
+    pending_superseded: list[tuple[str, str | None, object]] = []
     for index, dec in enumerate(decisions, start=1):
         if not isinstance(dec, dict):
             errors.append(f"decisions[{index}] 不是对象")
@@ -383,6 +455,11 @@ def validate_decisions(data: dict, today: date) -> tuple[list[str], list[str]]:
         outcome = dec.get("outcome")
         if outcome and outcome not in DECISION_OUTCOMES:
             errors.append(f"{ident} 的 outcome「{outcome}」不在 {'/'.join(DECISION_OUTCOMES)}")
+        status = dec.get("status")
+        if status is None or status == "":
+            warnings.append(f"{ident} 缺少 status（active/superseded）")
+        elif status not in DECISION_STATUSES:
+            errors.append(f"{ident} 的 status「{status}」不在 {'/'.join(DECISION_STATUSES)}")
         raw = dec.get("date")
         if raw is not None:
             parsed = parse_iso_date(raw)
@@ -391,8 +468,66 @@ def validate_decisions(data: dict, today: date) -> tuple[list[str], list[str]]:
             elif parsed > today:
                 errors.append(f"{ident} 的 date 不能晚于今天（{today.isoformat()}）")
         refs = dec.get("refs")
-        if refs is not None and not isinstance(refs, list):
-            errors.append(f"{ident} 的 refs 必须是数组")
+        if refs is not None:
+            if not isinstance(refs, list):
+                errors.append(f"{ident} 的 refs 必须是字符串数组")
+            else:
+                for entry in refs:
+                    if not isinstance(entry, str):
+                        errors.append(f"{ident} 的 refs 含非字符串元素 {entry!r}")
+                    elif not is_ref_id(entry):
+                        errors.append(
+                            f"{ident} 的 refs 含非法引用 ID {entry!r}（预期 T-/F-/C-/B-/ADR-/D- + 3~4 位数字）"
+                        )
+        if "superseded_by" in dec or status == "superseded":
+            pending_superseded.append((ident, status, dec.get("superseded_by")))
+    for ident, status, target in pending_superseded:
+        if status == "superseded":
+            if not is_seq_id(target, "D-"):
+                errors.append(f"{ident} 状态为 superseded，superseded_by 必须是合法 D-NNN，当前是 {target!r}")
+            elif target == ident:
+                errors.append(f"{ident} 的 superseded_by 不能指向自身")
+            elif target not in seen:
+                errors.append(f"{ident} 的 superseded_by 指向不存在的 {target}")
+        elif status == "active":
+            if target is not None:
+                errors.append(f"{ident} 状态为 active，不能填写 superseded_by")
+        elif target is not None:
+            if not is_seq_id(target, "D-"):
+                errors.append(f"{ident} 的 superseded_by 必须是合法 D-NNN，当前是 {target!r}")
+            elif target == ident:
+                errors.append(f"{ident} 的 superseded_by 不能指向自身")
+            elif target not in seen:
+                errors.append(f"{ident} 的 superseded_by 指向不存在的 {target}")
+    return errors, warnings
+
+
+def validate_repos(data: dict, today: date) -> tuple[list[str], list[str]]:
+    """repos.json 结构校验（schema 2）。"""
+    del today
+    errors: list[str] = []
+    warnings: list[str] = []
+    schema = data.get("schema")
+    if not is_int(schema) or schema != 2:
+        errors.append(f"schema 必须是整数 2，当前是 {schema!r}")
+    repos = data.get("repos")
+    if not isinstance(repos, list):
+        return errors + ['缺少 repos 数组——顶层必须是 {"schema": 2, "repos": [{...}]}'], warnings
+    seen: set[str] = set()
+    for index, repo in enumerate(repos, start=1):
+        if not isinstance(repo, dict):
+            errors.append(f"repos[{index}] 不是对象")
+            continue
+        ident = repo.get("id")
+        if not is_repo_id(ident):
+            errors.append(f"repos[{index}] 的 id「{ident}」不合规（非空 ASCII 字母/数字/-/_）")
+            continue
+        if ident in seen:
+            errors.append(f"repo {ident} 重复出现")
+        seen.add(ident)
+        for field in ("path", "branch", "last_sha"):
+            if field in repo and repo[field] is not None and not isinstance(repo[field], str):
+                errors.append(f"repo {ident} 的 {field} 必须是字符串")
     return errors, warnings
 
 
@@ -400,16 +535,391 @@ SIDE_VALIDATORS = {
     RISKS_JSON: validate_risks,
     RELEASES_JSON: validate_releases,
     DECISIONS_JSON: validate_decisions,
+    REPOS_JSON: validate_repos,
 }
 
 
-def check_side_refs(root: Path, data: dict, name: str) -> list[str]:
-    """单个小文件对 backlog 条目的引用对账（跨文件）。
+# ── ADR 解析与生效视图（ADR-ACTIVE.md）────────────────────────────────────────
+def extract_adr_id(text: str) -> str:
+    """从行首或表格首格提取 ADR-NNN(N)，零正则。"""
+    stripped = text.strip().strip("*`[]()（）").strip()
+    if not stripped.startswith("ADR-"):
+        return ""
+    pos = 4
+    while pos < len(stripped) and stripped[pos].isdigit():
+        pos += 1
+    if 3 <= pos - 4 <= 4:
+        return stripped[:pos]
+    return ""
 
-    只查指定文件：写 risks.json 时把 releases 的陈年引用也报出来是噪音。
-    引用允许多步补（先登记风险后建条目），所以这条是提示级，不进结构错误。
+
+def normalize_adr_state(raw: str) -> str:
+    """将 ADR 状态文本归一为 Accepted / Proposed / Superseded / Deprecated / Unknown。
+
+    仅判 `·` 之前的主状态段，避免 `· 替代: — · 被替代: —` 这类尾注把 Accepted 误判成 Superseded。
     """
-    known = {item["id"] for _phase, item in iter_items(data) if item.get("id")}
+    primary = raw.split("·", 1)[0].strip()
+    lowered = primary.lower()
+    if not lowered:
+        return "Unknown"
+    if "superseded" in lowered or "被替代" in primary or "已替代" in primary or "已取代" in primary:
+        return "Superseded"
+    if "deprecated" in lowered or "废弃" in primary:
+        return "Deprecated"
+    if "proposed" in lowered or "草案" in primary or "待拍板" in primary:
+        return "Proposed"
+    if "accepted" in lowered or "已采纳" in primary or "生效" in primary:
+        return "Accepted"
+    return "Unknown"
+
+
+def _clean_adr_title(after_id: str) -> str:
+    return after_id.strip().lstrip(":：-—·|").strip()
+
+
+def _is_md_separator_row(cells: list[str]) -> bool:
+    for cell in cells:
+        cleaned = cell.replace("-", "").replace(":", "").strip()
+        if cleaned:
+            return False
+    return True
+
+
+def parse_adr_entries(text: str) -> list[dict]:
+    """零正则解析 ADR.md：同时扫描 `## 索引` 表与 `## ADR-NNN` / `### ADR-NNN` 段落。"""
+    lines = text.splitlines()
+    index_map: dict[str, dict] = {}
+    index_order: list[str] = []
+
+    in_index = False
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.startswith("#"):
+            title = stripped.lstrip("#").strip()
+            in_index = title == "索引" or title.startswith("索引 ") or title.startswith("索引（")
+            continue
+        if not in_index or not stripped.startswith("|"):
+            continue
+        parts = [part.strip() for part in stripped.split("|")]
+        if parts and parts[0] == "":
+            parts = parts[1:]
+        if parts and parts[-1] == "":
+            parts = parts[:-1]
+        if len(parts) < 3 or _is_md_separator_row(parts):
+            continue
+        adr_id = extract_adr_id(parts[0])
+        if not adr_id:
+            continue
+        row = {
+            "title": parts[1] if len(parts) > 1 else "",
+            "status_line": parts[2] if len(parts) > 2 else "",
+            "date": parts[3] if len(parts) > 3 else "",
+        }
+        if adr_id not in index_map:
+            index_order.append(adr_id)
+        index_map[adr_id] = row
+
+    entries: list[dict] = []
+    seen_ids: set[str] = set()
+    heads = ("## ADR-", "### ADR-")
+
+    current: dict | None = None
+    body_lines: list[str] = []
+
+    def flush() -> None:
+        nonlocal current, body_lines
+        if current is None:
+            return
+        while body_lines and not body_lines[-1].strip():
+            body_lines.pop()
+        adr_id = current["id"]
+        idx_row = index_map.get(adr_id, {})
+        sec_status = ""
+        sec_date = ""
+        for bline in body_lines:
+            bstripped = bline.strip()
+            if not bstripped:
+                continue
+            cleaned = bstripped[1:].strip() if bstripped[0] in "-*>" else bstripped
+            key, sep, value = split_kv(cleaned)
+            if not sep:
+                continue
+            lower_key = key.lower()
+            if not sec_status and (key == "状态" or lower_key == "status"):
+                sec_status = unquote(value)
+            elif not sec_date and (key == "日期" or lower_key == "date"):
+                sec_date = unquote(value)
+        status_line = sec_status or idx_row.get("status_line", "")
+        if not status_line:
+            for bline in body_lines:
+                st = normalize_adr_state(bline)
+                if st != "Unknown":
+                    status_line = bline.strip()
+                    break
+        title = current["title"] or idx_row.get("title", "")
+        date_str = sec_date or idx_row.get("date", "")
+        entries.append({
+            "id": adr_id,
+            "title": title,
+            "status_line": status_line,
+            "state": normalize_adr_state(status_line),
+            "date": date_str,
+            "heading": current["heading"],
+            "body_lines": list(body_lines),
+        })
+        seen_ids.add(adr_id)
+        current = None
+        body_lines = []
+
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.startswith(heads):
+            flush()
+            level_end = stripped.find(" ")
+            heading_body = stripped[level_end + 1 :].strip()
+            adr_id = extract_adr_id(heading_body)
+            if adr_id:
+                after = heading_body[heading_body.find(adr_id) + len(adr_id) :]
+                current = {
+                    "id": adr_id,
+                    "level": level_end,
+                    "title": _clean_adr_title(after),
+                    "heading": stripped,
+                }
+                body_lines = []
+            continue
+        if current is not None and stripped.startswith("#"):
+            hashes = 0
+            while hashes < len(stripped) and stripped[hashes] == "#":
+                hashes += 1
+            if hashes <= current["level"] and (hashes == len(stripped) or stripped[hashes] == " "):
+                flush()
+                continue
+        if current is not None:
+            body_lines.append(raw.rstrip())
+    flush()
+
+    for adr_id in index_order:
+        if adr_id in seen_ids:
+            continue
+        idx_row = index_map[adr_id]
+        status_line = idx_row.get("status_line", "")
+        entries.append({
+            "id": adr_id,
+            "title": idx_row.get("title", ""),
+            "status_line": status_line,
+            "state": normalize_adr_state(status_line),
+            "date": idx_row.get("date", ""),
+            "heading": f"## {adr_id} {idx_row.get('title', '')}".rstrip(),
+            "body_lines": [],
+        })
+    return entries
+
+
+def adr_counts(entries: list[dict]) -> dict[str, int]:
+    counts = {
+        "total": len(entries),
+        "Accepted": 0,
+        "Proposed": 0,
+        "Superseded": 0,
+        "Deprecated": 0,
+        "Unknown": 0,
+    }
+    for entry in entries:
+        state = entry.get("state") or "Unknown"
+        counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def adr_source_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def parse_adr_active_digest(text: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(">"):
+            stripped = stripped[1:].strip()
+        key, sep, value = split_kv(stripped)
+        if sep and key == ADR_DIGEST_PREFIX:
+            return value.strip()
+    return ""
+
+
+def render_adr_active(text: str) -> str:
+    entries = parse_adr_entries(text)
+    active = [entry for entry in entries if entry["state"] == "Accepted"]
+    digest = adr_source_digest(text)
+    filtered = len(entries) - len(active)
+    lines = [
+        "# 生效架构决策（ADR-ACTIVE）",
+        "",
+        "> 自动生成只读，勿手改；请修改 ADR.md 后重新运行 agile.py adr-active。",
+        f"> {ADR_DIGEST_PREFIX}：{digest}",
+        f"> 生效 {len(active)} 条 / 共 {len(entries)} 条（已过滤 {filtered} 条作废/草案/废弃条目）",
+        "",
+        "## 索引",
+        "",
+        "| ADR | 标题 | 状态 | 日期 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for entry in active:
+        status_cell = entry["state"]
+        lines.append(f"| {entry['id']} | {entry['title']} | {status_cell} | {entry['date']} |")
+    for entry in active:
+        lines.append("")
+        lines.append(entry["heading"])
+        if entry["body_lines"]:
+            lines.extend(entry["body_lines"])
+        else:
+            lines.append(f"- 状态：{entry['status_line'] or entry['state']}")
+            if entry["date"]:
+                lines.append(f"- 日期：{entry['date']}")
+    return "\n".join(lines) + "\n"
+
+
+def check_adr_files(root: Path) -> list[str]:
+    """检查 ADR.md 的 Superseded 占比与 ADR-ACTIVE.md 新鲜度。"""
+    docs = root / DOCS_DIR
+    adr_path = docs / ADR_MD
+    active_path = docs / ADR_ACTIVE_MD
+    adr_text = read_text(adr_path) if adr_path.exists() else None
+    active_text = read_text(active_path) if active_path.exists() else None
+    warnings: list[str] = []
+
+    if adr_text is not None:
+        counts = adr_counts(parse_adr_entries(adr_text))
+        expected = adr_source_digest(adr_text)
+        active_matches = active_text is not None and parse_adr_active_digest(active_text) == expected
+        if (
+            counts["total"] > 0
+            and counts["Superseded"] * 2 >= counts["total"]
+            and not active_matches
+        ):
+            warnings.append(
+                f"规范[{ADR_MD}]：Superseded 占比 ≥ 50%（{counts['Superseded']}/{counts['total']}），"
+                f"建议运行 agile.py adr-active 刷新 {ADR_ACTIVE_MD}"
+            )
+        if active_text is not None and not active_matches:
+            found = parse_adr_active_digest(active_text)
+            warnings.append(
+                f"规范[{ADR_ACTIVE_MD}]：源 {ADR_MD} 摘要不匹配"
+                f"（视图 {found or '缺失'}，当前 {expected}），请运行 agile.py adr-active 重新生成"
+            )
+    elif active_text is not None:
+        warnings.append(f"规范[{ADR_ACTIVE_MD}]：缺少源 {ADR_MD}")
+    return warnings
+
+
+# ── 跨文件引用与新鲜度对账 ──────────────────────────────────────────────────
+def load_adr_map(root: Path) -> dict[str, dict] | None:
+    path = root / DOCS_DIR / ADR_MD
+    if not path.exists():
+        return None
+    text = read_text(path)
+    if text is None:
+        return None
+    return {entry["id"]: entry for entry in parse_adr_entries(text)}
+
+
+def load_decision_map(root: Path) -> dict[str, dict] | None:
+    path = root / DOCS_DIR / DECISIONS_JSON
+    if not path.exists():
+        return None
+    payload = load_json(path)
+    if payload is None:
+        return None
+    return {
+        dec["id"]: dec
+        for dec in (payload.get("decisions") or [])
+        if isinstance(dec, dict) and dec.get("id")
+    }
+
+
+def load_repo_ids(root: Path) -> set[str] | None:
+    path = root / DOCS_DIR / REPOS_JSON
+    if not path.exists():
+        return None
+    payload = load_json(path)
+    if payload is None:
+        return None
+    return {
+        repo["id"]
+        for repo in (payload.get("repos") or [])
+        if isinstance(repo, dict) and is_repo_id(repo.get("id"))
+    }
+
+
+def check_ref_target(
+    owner: str,
+    ref: str,
+    known_items: set[str] | None,
+    adr_map: dict[str, dict] | None,
+    decision_map: dict[str, dict] | None,
+) -> str | None:
+    if is_item_id(ref):
+        if known_items is not None and ref not in known_items:
+            return f"{owner} 引用 {ref}，backlog.json 里没有这个条目"
+    elif is_seq_id(ref, "ADR-"):
+        if adr_map is not None and ref not in adr_map:
+            return f"{owner} 引用 {ref}，ADR.md 里没有这个条目"
+    elif is_seq_id(ref, "D-"):
+        if decision_map is not None and ref not in decision_map:
+            return f"{owner} 引用 {ref}，decisions.json 里没有这个条目"
+    return None
+
+
+def check_backlog_cross_refs(root: Path, data: dict) -> list[str]:
+    """检查 backlog 条目 refs[] 的存在性及活跃条目对已作废 ADR/决策的引用。"""
+    known_items = {item["id"] for _phase, item in iter_items(data) if item.get("id")}
+    adr_map = load_adr_map(root)
+    decision_map = load_decision_map(root)
+    problems: list[str] = []
+    for _phase, item in iter_items(data):
+        ident = str(item.get("id") or "?")
+        status = item.get("status")
+        refs = item.get("refs")
+        if not isinstance(refs, list):
+            continue
+        for entry in refs:
+            if not isinstance(entry, str):
+                continue
+            problem = check_ref_target(f"{ident} 的 refs", entry, known_items, adr_map, decision_map)
+            if problem:
+                problems.append(problem)
+                continue
+            if status in ACTIVE_ITEM_STATUSES:
+                if is_seq_id(entry, "ADR-") and adr_map and entry in adr_map:
+                    if adr_map[entry]["state"] == "Superseded":
+                        problems.append(f"{ident}（{status}）引用已作废的 {entry}（Superseded），请核对是否更新")
+                elif is_seq_id(entry, "D-") and decision_map and entry in decision_map:
+                    if decision_map[entry].get("status") == "superseded":
+                        problems.append(f"{ident}（{status}）引用已替代的 {entry}（superseded），请核对是否更新")
+    return problems
+
+
+def check_backlog_repos(root: Path, data: dict) -> list[str]:
+    """检查 backlog 条目的 repos[] 是否均已在 repos.json 注册。"""
+    known_repos = load_repo_ids(root)
+    if known_repos is None:
+        return []
+    problems: list[str] = []
+    for _phase, item in iter_items(data):
+        ident = str(item.get("id") or "?")
+        repos = item.get("repos")
+        if not isinstance(repos, list):
+            continue
+        for repo_id in repos:
+            if isinstance(repo_id, str) and repo_id.strip() and repo_id not in known_repos:
+                problems.append(f"{ident} 的 repos 引用未注册仓库「{repo_id}」（不在 repos.json）")
+    return problems
+
+
+def check_side_refs(root: Path, data: dict | None, name: str) -> list[str]:
+    """单个小文件的跨文件引用对账。"""
+    known_items = {item["id"] for _phase, item in iter_items(data) if item.get("id")} if data is not None else None
+    adr_map = load_adr_map(root)
+    decision_map = load_decision_map(root)
     payload = load_json(root / DOCS_DIR / name)
     if not isinstance(payload, dict):
         return []
@@ -419,25 +929,100 @@ def check_side_refs(root: Path, data: dict, name: str) -> list[str]:
             if not isinstance(risk, dict):
                 continue
             hit = risk.get("hit_ref")
-            if hit and hit not in known:
-                problems.append(f"{risk.get('id', '?')} 的 hit_ref 引用 {hit}，backlog.json 里没有这个条目")
+            if isinstance(hit, str) and hit:
+                problem = check_ref_target(f"{risk.get('id', '?')} 的 hit_ref", hit, known_items, adr_map, decision_map)
+                if problem:
+                    problems.append(problem)
     elif name == RELEASES_JSON:
         for rel in payload.get("releases") or []:
             if not isinstance(rel, dict):
                 continue
             for entry in rel.get("items") or []:
-                if is_item_id(entry) and entry not in known:
-                    problems.append(f"release {rel.get('id', '?')} 的 items 引用 {entry}，backlog.json 里没有这个条目")
+                if isinstance(entry, str):
+                    problem = check_ref_target(f"release {rel.get('id', '?')} 的 items", entry, known_items, adr_map, decision_map)
+                    if problem:
+                        problems.append(problem)
     elif name == DECISIONS_JSON:
         for dec in payload.get("decisions") or []:
             if not isinstance(dec, dict):
                 continue
             for entry in dec.get("refs") or []:
-                if is_item_id(entry) and entry not in known:
-                    problems.append(f"{dec.get('id', '?')} 的 refs 引用 {entry}，backlog.json 里没有这个条目")
+                if isinstance(entry, str):
+                    problem = check_ref_target(f"{dec.get('id', '?')} 的 refs", entry, known_items, adr_map, decision_map)
+                    if problem:
+                        problems.append(problem)
+    elif name == REPOS_JSON and data is not None:
+        problems.extend(check_backlog_repos(root, data))
     return problems
 
 
+def parse_baseline_date(text: str) -> date | None:
+    """从 `> 基线日期：YYYY-MM-DD`（全角/半角冒号均可）提取基线日期。
+
+    若同行用 `；` 附带 `最近战略演进：YYYY-MM-DD` 等修订日期，取其中较新的合法日期。
+    """
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(">"):
+            stripped = stripped[1:].strip()
+        key, sep, value = split_kv(stripped)
+        if not sep or key != BASELINE_DATE_KEY:
+            continue
+        candidates: list[date] = []
+        primary = parse_iso_date(value.strip()[:10])
+        if primary is not None:
+            candidates.append(primary)
+        for seg in value.split("；"):
+            for sub in seg.split(";"):
+                skey, ssep, svalue = split_kv(sub.strip())
+                if ssep:
+                    parsed = parse_iso_date(svalue.strip()[:10])
+                    if parsed is not None:
+                        candidates.append(parsed)
+        if candidates:
+            return max(candidates)
+    return None
+
+
+def check_doc_freshness(root: Path) -> list[str]:
+    """比较 VISION.md / ARCHITECTURE.md 基线日期与 decisions.json 最新决策日期。"""
+    dec_path = root / DOCS_DIR / DECISIONS_JSON
+    if not dec_path.exists():
+        return []
+    payload = load_json(dec_path)
+    if payload is None:
+        return []
+    dated: list[tuple[date, str]] = []
+    for dec in payload.get("decisions") or []:
+        if not isinstance(dec, dict):
+            continue
+        parsed = parse_iso_date(dec.get("date"))
+        if parsed is not None:
+            dated.append((parsed, str(dec.get("id") or "?")))
+    if not dated:
+        return []
+    dated.sort(key=lambda pair: (pair[0], pair[1]))
+    latest_date, latest_id = dated[-1]
+    warnings: list[str] = []
+    for doc_name in FRESHNESS_DOCS:
+        doc_path = root / DOCS_DIR / doc_name
+        if not doc_path.exists():
+            continue
+        text = read_text(doc_path)
+        if text is None:
+            continue
+        baseline = parse_baseline_date(text)
+        if baseline is None:
+            warnings.append(f"{doc_name} 缺少 `> 基线日期：YYYY-MM-DD`，无法自动检查文档新鲜度")
+        elif latest_date > baseline:
+            warnings.append(
+                f"{doc_name} 基线日期（{baseline.isoformat()}）早于最新决策"
+                f"（{latest_id}, {latest_date.isoformat()}），请确认是否同步或豁免"
+            )
+    return warnings
+
+
+# ── 统计与年龄 ──────────────────────────────────────────────────────────────
 def compute_stats(data: dict) -> dict:
     """全量重算。已撤回的留痕不入账。"""
     live: list[tuple[int, dict]] = [
@@ -446,21 +1031,33 @@ def compute_stats(data: dict) -> dict:
         if item.get("status") != WITHDRAWN
     ]
     total = len(live)
-    points = sum(int(item.get("points") or 0) for item in (it for _, it in live))
 
     def group(key) -> list[tuple]:
         buckets: dict = {}
         for phase_id, item in live:
             k = key(phase_id, item)
-            count, pts = buckets.get(k, (0, 0))
-            buckets[k] = (count + 1, pts + int(item.get("points") or 0))
+            buckets[k] = buckets.get(k, 0) + 1
         return sorted(buckets.items(), key=lambda kv: kv[0])
+
+    by_size: dict[str, int] = {size: 0 for size in SIZES}
+    unmarked = 0
+    for _phase_id, item in live:
+        size = item.get("size")
+        if size in SIZES:
+            by_size[size] += 1
+        else:
+            unmarked += 1
+    if unmarked:
+        by_size["未标"] = unmarked
 
     return {
         "total": total,
-        "points": points,
         "confirmed": sum(1 for _, item in live if item.get("confirmed") is True),
         "withdrawn": sum(1 for _, item in iter_items(data) if item.get("status") == WITHDRAWN),
+        "todo": sum(1 for _, item in live if item.get("status") == TODO_STATUS),
+        "blocked": sum(1 for _, item in live if item.get("status") == BLOCKED_STATUS),
+        "deferred": sum(1 for _, item in live if item.get("status") == DEFERRED_STATUS),
+        "by_size": by_size,
         "by_type": group(lambda _p, item: item.get("type") or "未标"),
         "by_phase": group(lambda phase_id, _item: phase_id),
         "by_priority": group(lambda _p, item: item.get("priority") or "未标"),
@@ -468,14 +1065,21 @@ def compute_stats(data: dict) -> dict:
     }
 
 
+def format_size_counts(by_size: dict[str, int]) -> str:
+    parts = [f"{size}={by_size.get(size, 0)}" for size in SIZES]
+    if by_size.get("未标"):
+        parts.append(f"未标={by_size['未标']}")
+    return " / ".join(parts)
+
+
 def collect_backlog_age(data: dict, sprints, today: date) -> dict:
-    """统一计算长期未完成与待复核；活跃 Sprint 条目排除，日期未知单列。"""
-    planned_ids = {ident for _p, _stem, _meta, items in sprints for ident, _points in items}
+    """统一计算长期未完成（仅待开发）与待复核；活跃 Sprint 条目排除，日期未知单列。"""
+    planned_ids = {ident for _p, _stem, _meta, items in sprints for ident, _size in items}
     active_ids = {
         ident
         for _p, _stem, meta, items in sprints
         if sprint_status(meta) != "closed"
-        for ident, _points in items
+        for ident, _size in items
     }
     aged: list[dict] = []
     due: list[dict] = []
@@ -491,8 +1095,6 @@ def collect_backlog_age(data: dict, sprints, today: date) -> dict:
             "id": ident,
             "title": str(item.get("title") or ""),
             "priority": str(item.get("priority") or "未标"),
-            # Sprint 归档后活扫描看不见它的任务清单，「曾纳入」靠闭环同步时
-            # 落在条目上的 planned_sprints 戳记兜底（backlog-rules §二）。
             "ever_planned": ident in planned_ids or bool(item.get("planned_sprints")),
         }
         created = parse_iso_date(item.get("created_at"))
@@ -544,7 +1146,7 @@ def render_review_lines(report: dict) -> list[str]:
     """渲染完整只读复核清单，不改变任何条目状态。"""
     aged = report["aged"]
     lines = [
-        f"长期未完成：{len(aged)} 条（≥{REVIEW_AGE_DAYS} 天，不含活跃 Sprint；待复核 {len(report['due'])} 条）"
+        f"长期未完成：{len(aged)} 条（≥{REVIEW_AGE_DAYS} 天，不含活跃 Sprint；仅统计待开发；待复核 {len(report['due'])} 条）"
     ]
     for row in aged:
         history = "曾纳入 Sprint" if row["ever_planned"] else "从未纳入 Sprint"
@@ -564,16 +1166,11 @@ def render_review_lines(report: dict) -> list[str]:
     return lines
 
 
-# ── 统计输出 ────────────────────────────────────────────────────────────────
 def render_stats_lines(stats: dict) -> list[str]:
-    def join(groups, with_points=True, prefix=""):
-        parts = []
-        for key, (count, points) in groups:
-            label = f"{prefix}{key}"
-            parts.append(f"{label} = {count} 条" + (f" / {points} 点" if with_points else ""))
-        return "；".join(parts)
+    def join(groups, prefix=""):
+        return "；".join(f"{prefix}{key} = {count} 条" for key, count in groups)
 
-    lines = [f"- 条目：{stats['total']} 条 / {stats['points']} 点"]
+    lines = [f"- 条目：{stats['total']} 条（{format_size_counts(stats['by_size'])}）"]
     if stats["by_type"]:
         lines.append(f"- 按类型：{join(stats['by_type'])}")
     if stats["by_phase"]:
@@ -581,7 +1178,7 @@ def render_stats_lines(stats: dict) -> list[str]:
     if stats["by_priority"]:
         lines.append(f"- 按优先级：{join(stats['by_priority'])}")
     if stats["by_status"]:
-        lines.append(f"- 按状态：{join(stats['by_status'], with_points=False)}")
+        lines.append(f"- 按状态：{join(stats['by_status'])}")
     lines.append(f"- 已确认：{stats['confirmed']} 条 ✓ / {stats['total'] - stats['confirmed']} 条待确认")
     if stats["withdrawn"]:
         lines.append(f"- 已撤回：{stats['withdrawn']} 条（不计入以上统计）")
@@ -589,7 +1186,7 @@ def render_stats_lines(stats: dict) -> list[str]:
 
 
 def render_side_lines(root: Path) -> list[str]:
-    """三个小文件的统计行；文件不存在 = 能力未启用，不输出占位行。"""
+    """四个小文件的统计行；文件不存在 = 能力未启用，不输出占位行。"""
     docs = root / DOCS_DIR
     lines: list[str] = []
     specs = (
@@ -608,6 +1205,10 @@ def render_side_lines(root: Path) -> list[str]:
             buckets[bucket] = buckets.get(bucket, 0) + 1
         joined = "；".join(f"{bucket} = {count}" for bucket, count in sorted(buckets.items()))
         lines.append(f"- {label}：{len(rows)} 条" + (f"（{joined}）" if joined else ""))
+    repos_payload = load_json(docs / REPOS_JSON) if (docs / REPOS_JSON).exists() else None
+    if isinstance(repos_payload, dict):
+        rows = [row for row in (repos_payload.get("repos") or []) if isinstance(row, dict)]
+        lines.append(f"- 仓库：{len(rows)} 个")
     return lines
 
 
@@ -630,13 +1231,7 @@ def unquote(value: str) -> str:
 
 
 def split_kv(line: str) -> tuple[str, str, str]:
-    """拆 `键: 值`，半角与全角冒号都认。返回值里的 sep 为空表示这行不是键值行。
-
-    取行内**最先出现**的冒号做分隔，两种冒号比位置、不比固定优先级。按固定优先级
-    取全角会切坏「值内部带另一种冒号」的行：`状态: 已关闭（执行结果来源：…）`
-    曾被切成键 `状态: 已关闭（执行结果来源`，不在白名单内整行丢弃，Sprint 状态
-    随之丢失，已关闭 Sprint 全部被判 active。
-    """
+    """拆 `键: 值`，半角与全角冒号都认，取行内**最先出现**的冒号做分隔。"""
     positions = [(line.find(sep), sep) for sep in ("：", ":")]
     positions = [(idx, sep) for idx, sep in positions if idx != -1]
     if not positions:
@@ -645,12 +1240,9 @@ def split_kv(line: str) -> tuple[str, str, str]:
     return line[:idx].strip().strip("*").strip(), sep, line[idx + 1 :].strip()
 
 
-def parse_sprint_items(text: str) -> list[tuple[str, int | None]]:
-    """sprint 任务清单：`- T-001 标题 (3) → ADR-007`。取 id 与括号里的点。
-
-    全角括号也认——中文输入法下 `（3）` 太容易打出来，只认半角会让点数静默丢失。
-    """
-    found: list[tuple[str, int | None]] = []
+def parse_sprint_items(text: str) -> list[tuple[str, str | None]]:
+    """sprint 任务清单：`- T-001 标题 (M) → ADR-007`。取 id 与括号里的 S/M/L，忽略数字。"""
+    found: list[tuple[str, str | None]] = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("- "):
@@ -658,33 +1250,31 @@ def parse_sprint_items(text: str) -> list[tuple[str, int | None]]:
         parts = stripped[2:].strip().split(None, 1)
         if not parts or not is_item_id(parts[0]):
             continue
-        # 允许 `- T-001` 这种只写 ID 的清单行：漏解析等于对账网少一个洞，
-        # 而「写漏了标题」本身不该让存在性检查跟着失效。
         ident = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
-        points = None
-        for open_ch, close_ch in POINT_BRACKETS:
-            close = rest.rfind(close_ch)
-            if close == -1:
-                continue
-            opening = rest.rfind(open_ch, 0, close)
-            if opening == -1:
-                continue
-            inner = rest[opening + 1: close].strip()
-            if inner.isdigit():
-                points = int(inner)
+        size: str | None = None
+        for open_ch, close_ch in SIZE_BRACKETS:
+            search_end = len(rest)
+            while True:
+                close = rest.rfind(close_ch, 0, search_end)
+                if close == -1:
+                    break
+                opening = rest.rfind(open_ch, 0, close)
+                if opening == -1:
+                    break
+                inner = rest[opening + 1 : close].strip()
+                if inner in SIZES:
+                    size = inner
+                    break
+                search_end = opening
+            if size is not None:
                 break
-        found.append((ident, points))
+        found.append((ident, size))
     return found
 
 
 def parse_sprint_meta(text: str) -> dict[str, str]:
-    """只取白名单键，避免把任务清单行也读成字段。
-
-    三种写法都认：`- 状态: x`（模板）、`状态: x`（裸键值，早期手写与部分 fixture）、
-    `**状态**: x`（加粗键）；分隔符半角全角都行；值带引号会剥掉（`"已关闭"` 不剥
-    会被判成未关闭，阶段永远停在 active）。
-    """
+    """只取白名单键，避免把任务清单行也读成字段。"""
     meta: dict[str, str] = {}
     for line in text.splitlines():
         stripped = line.strip()
@@ -698,13 +1288,7 @@ def parse_sprint_meta(text: str) -> dict[str, str]:
 
 
 def sprint_status(meta: dict[str, str]) -> str:
-    """Sprint 状态归一成 `closed` / `planned` / `unknown`。
-
-    「状态」只在这里解释一次：active 判定、状态行渲染、文件头校验都消费返回值，
-    免得同一个概念在三处各写一遍判定、各自漂移。
-    比对用前缀而不是整串：闭环注记会把状态行写成「已关闭（执行结果来源：…）」，
-    整串相等会让已关闭 Sprint 永远 active（5.6.4 修的正是这个）。
-    """
+    """Sprint 状态归一成 `closed` / `planned` / `unknown`。"""
     status = meta.get("状态", "")
     if status.startswith(SPRINT_CLOSED):
         return "closed"
@@ -714,21 +1298,12 @@ def sprint_status(meta: dict[str, str]) -> str:
 
 
 def sprint_number(stem: str) -> str:
-    """`sprint-<序号>-<日期>` 里的序号段，原样字符串（保留前导零：`071` 不是 `71`）。
-
-    取不到返回空串。序号只在这里解析一次——排序与显示各解析一遍曾导致
-    「排序按日期、显示按序号」，命名混用时 `[-1]` 取到的是旧 Sprint。
-    """
+    """`sprint-<序号>-<日期>` 里的序号段，原样字符串（保留前导零）。"""
     chunks = stem.split("-")
     return chunks[1] if len(chunks) > 1 and chunks[1].isdigit() else ""
 
 
 def sprint_header_problems(name: str, meta: dict[str, str]) -> list[str]:
-    """文件头状态行的可执行断言，`check` 与写后 hook 共用。
-
-    解析层宽容（认三种写法、两种冒号），取值不放宽：状态词写岔时下游只会
-    「静默当成进行中」，正是 5.6.4 那类故障的上游。
-    """
     status = meta.get("状态", "")
     legal = "/".join(SPRINT_STATUSES)
     if not status:
@@ -738,38 +1313,13 @@ def sprint_header_problems(name: str, meta: dict[str, str]) -> list[str]:
     return []
 
 
-def parse_adr(text: str) -> tuple[int, int]:
-    """ADR 总数与待拍板数。按条目括号切段再判断——数全文出现次数会把正文里的
-    引用也算进去，得出「11 条 ADR 里 24 条 Proposed」。"""
-    heads = ("## ADR-", "### ADR-")
-    blocks: list[list[str]] = []
-    current: list[str] | None = None
-    for line in text.splitlines():
-        if line.strip().startswith(heads):
-            if current is not None:
-                blocks.append(current)
-            current = []
-        elif current is not None:
-            current.append(line)
-    if current is not None:
-        blocks.append(current)
-    proposed = sum(1 for block in blocks if any("Proposed" in line for line in block))
-    return len(blocks), proposed
-
-
 def sprint_seq(stem: str) -> tuple[int, int, str]:
-    """按序号排序，不按字符串——`sprint-10` 排到 `sprint-2` 前面，
-    于是「当前 Sprint」取 `[-1]` 永远拿到 sprint-9，注入的状态是错的。"""
     number = sprint_number(stem)
     return (0, int(number), stem) if number else (1, 0, stem)
 
 
 def iter_sprint_files(root: Path):
-    """SPRINT_DIRS 下平铺的 sprint-*.md，按（目录顺序, 文件名）稳定产出。
-
-    只扫一层、不进子目录：`archive/`（闭环归档位）必须对状态检测、点数对账、
-    指纹全部不可见。这个平铺契约由全部调用方共享，只在这里定义一次。
-    """
+    """SPRINT_DIRS 下平铺的 sprint-*.md，不进 archive/。"""
     for rel in SPRINT_DIRS:
         directory = root / rel
         if not directory.is_dir():
@@ -798,13 +1348,30 @@ def iter_done_files(root: Path):
                 yield path
 
 
-def scan_sprints(root: Path):
-    """返回 [(文件路径, 文件主名, 元信息, 任务清单)]，按序号升序。
+def iter_receipt_files(root: Path):
+    """扫描 SPRINT_DIRS 下 `receipts/<seq>/*.receipt.json`，不进 archive/。"""
+    for rel in SPRINT_DIRS:
+        receipts_root = root / rel / "receipts"
+        if not receipts_root.is_dir():
+            continue
+        try:
+            seq_dirs = sorted(receipts_root.iterdir())
+        except Exception:
+            continue
+        for seq_dir in seq_dirs:
+            if not seq_dir.is_dir() or seq_dir.name == "archive":
+                continue
+            try:
+                files = sorted(seq_dir.iterdir())
+            except Exception:
+                continue
+            for path in files:
+                if path.is_file() and path.name.endswith(RECEIPT_SUFFIX):
+                    yield path
 
-    每次调用读全部 Sprint 文件。长期待办的年龄快照已按日缓存（见 age_snapshot），
-    这里剩下的调用方是状态摘要与阶段判定；Sprint 数到 50 上下才开始有可感知
-    延迟，先不为它们再加一层缓存。
-    """
+
+def scan_sprints(root: Path):
+    """返回 [(文件路径, 文件主名, 元信息, 任务清单)]，按序号升序。"""
     found = []
     for path in iter_sprint_files(root):
         text = read_text(path)
@@ -816,11 +1383,6 @@ def scan_sprints(root: Path):
 
 
 def check_sprint_headers(root: Path) -> list[str]:
-    """所有 Sprint 文件头的状态行必须是枚举词。
-
-    `check` 里没有这条时，状态词写岔只会在下游表现成「阶段永远 active」，
-    没人能顺着报错找到那一行——把契约从文档约定变成可执行断言。
-    """
     return [
         line
         for _p, stem, meta, _items in scan_sprints(root)
@@ -829,32 +1391,26 @@ def check_sprint_headers(root: Path) -> list[str]:
 
 
 def check_sprint_consistency(root: Path, data: dict) -> list[str]:
-    """Backlog 与 Sprint 的点数/存在性对账。上一轮实测里 agent 自己发现了这类不同步。"""
+    """Backlog 与 Sprint 的尺码（S/M/L）/存在性对账。"""
     index = {}
     for _, item in iter_items(data):
         if item.get("id"):
             index[item["id"]] = item
     problems: list[str] = []
     for path, _stem, _meta, items in scan_sprints(root):
-        for ident, points in items:
+        for ident, size in items:
             item = index.get(ident)
             if item is None:
                 problems.append(f"{path.name} 引用了 {ident}，但 backlog.json 里没有这个条目")
-            elif points is not None and points != item.get("points"):
+            elif size is not None and size != item.get("size"):
                 problems.append(
-                    f"{path.name} 写 {ident} = {points} 点，backlog.json 是 {item.get('points')} 点"
+                    f"{path.name} 写 {ident} = {size}，backlog.json 是 {item.get('size')}"
                 )
     return problems
 
 
 # ── 回填文件（.done.json）──────────────────────────────────────────────────────
-DONE_SUFFIX = ".done.json"
-DONE_PROCESSED_SUFFIX = ".done.processed.json"
-LEGACY_DONE_SUFFIXES = (".done.yaml", ".done.processed.yaml")
-
-
 def done_stem(name: str) -> str:
-    """从回填文件名取 Sprint 主名；只认新后缀，旧格式由 legacy_done_files 单独处理。"""
     return name[: -len(DONE_SUFFIX)] if name.endswith(DONE_SUFFIX) else name
 
 
@@ -875,12 +1431,7 @@ def legacy_done_files(root: Path):
 
 
 def parse_done(text: str) -> dict:
-    """回填文件是 JSON 对象：completed / moved_next 为 ID 数组，feedback 为对象数组。
-
-    旧手写 YAML 子集解析器已退役（块标量 `note: |`、多行 note 只取到 `|` 等缺陷
-    随 JSON 原生消失）；旧 .done.yaml 由 legacy_done_files 检测、agent 一次性转写，
-    脚本不再解析 YAML。非法 JSON 抛 ValueError，由调用方带文件名报出。
-    """
+    """回填文件是 JSON 对象：completed / moved_next 为 ID 数组，feedback 为对象数组。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -899,7 +1450,6 @@ def parse_done(text: str) -> dict:
 
 
 def inspect_done(path: Path, known: set[str]) -> list[str]:
-    """单个回填文件的内容检查。known 是 backlog.json 里的合法条目 ID 集合。"""
     text = read_text(path)
     if text is None:
         return [f"{path.name} 读不出来（编码或权限）"]
@@ -939,26 +1489,181 @@ def inspect_done(path: Path, known: set[str]) -> list[str]:
 
 
 def check_done_files(root: Path, data: dict) -> list[str]:
-    """回填文件的内容校验。
-
-    文件名只能说明「有待闭环」，内容错了没人会发现——而闭环的下一步就是拿这份
-    内容去同步 backlog。这里把「引用了不存在的条目」「同一 ID 既完成又顺延」
-    「feedback 类型拼错」这类问题报出来。
-    """
     known = {item["id"] for _phase, item in iter_items(data) if item.get("id")}
     problems: list[str] = []
     for path in iter_done_files(root):
         problems.extend(inspect_done(path, known))
-        text = read_text(path)
-        if text is None:
-            continue
-        try:
-            done = parse_done(text)
-        except ValueError:
-            continue  # inspect_done 已报 JSON 错误
-        problems.extend(delivery.done_problems(root, done_stem(path.name), done))
     return problems
 
+
+# ── 回执文件（sprints/receipts/{序号}/{unit}.receipt.json）────────────────────
+def validate_receipt(payload: object) -> tuple[list[str], list[str]]:
+    """校验单份回执结构：必填 6 键 + 可选 3 键，未知键报 warning（不阻断）。"""
+    if not isinstance(payload, dict):
+        return ["回执必须是 JSON 对象"], []
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    sprint = payload.get("sprint")
+    if not isinstance(sprint, str) or not sprint.strip():
+        errors.append("sprint 必须是非空字符串")
+
+    repo = payload.get("repo")
+    if not isinstance(repo, str) or not repo.strip():
+        errors.append("repo 必须是非空字符串")
+
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        errors.append("items 必须是非空条目 ID 数组")
+    else:
+        seen_items: set[str] = set()
+        for entry in items:
+            if not is_item_id(entry):
+                errors.append(f"items 含非法条目 ID：{entry!r}（T-/F-/C-/B- + 3~4 位数字）")
+            elif entry in seen_items:
+                errors.append(f"items 含重复条目 ID：{entry}")
+            else:
+                seen_items.add(entry)
+
+    result = payload.get("result")
+    if result not in RECEIPT_RESULTS:
+        errors.append(f"result 必须是 {'/'.join(RECEIPT_RESULTS)}，当前是 {result!r}")
+
+    summary = payload.get("summary")
+    if not isinstance(summary, str):
+        errors.append("summary 必须是字符串")
+    elif not summary.strip():
+        warnings.append("summary 为空")
+
+    changed_files = payload.get("changed_files")
+    if not isinstance(changed_files, list) or any(not isinstance(entry, str) for entry in changed_files):
+        errors.append("changed_files 必须是字符串数组")
+
+    for opt_str in ("checks", "contract_changed"):
+        val = payload.get(opt_str)
+        if val is not None and not isinstance(val, str):
+            errors.append(f"{opt_str} 必须是字符串")
+
+    feedback = payload.get("feedback")
+    if feedback is not None:
+        if not isinstance(feedback, list):
+            errors.append("feedback 必须是对象数组")
+        else:
+            for idx, entry in enumerate(feedback, start=1):
+                if not isinstance(entry, dict):
+                    errors.append(f"feedback[{idx}] 必须是对象")
+                    continue
+                fb_item = entry.get("item")
+                if not isinstance(fb_item, str) or not fb_item.strip():
+                    errors.append(f"feedback[{idx}] 的 item 必须是非空字符串")
+                fb_type = entry.get("type")
+                if fb_type not in FEEDBACK_TYPES:
+                    errors.append(f"feedback[{idx}] 的 type「{fb_type}」不在 {'/'.join(FEEDBACK_TYPES)}")
+                fb_note = entry.get("note")
+                if not isinstance(fb_note, str):
+                    errors.append(f"feedback[{idx}] 的 note 必须是字符串")
+
+    extra = sorted(key for key in payload if key not in RECEIPT_ALLOWED)
+    if extra:
+        warnings.append(f"含未识别键：{', '.join(extra)}")
+    return errors, warnings
+
+
+def build_sprint_task_maps(root: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    by_stem: dict[str, set[str]] = {}
+    by_seq: dict[str, set[str]] = {}
+    for _path, stem, _meta, items in scan_sprints(root):
+        ids = {ident for ident, _size in items}
+        by_stem[stem] = ids
+        seq = sprint_number(stem)
+        if seq:
+            by_seq[seq] = ids
+    return by_stem, by_seq
+
+
+def _match_sprint_ids(
+    path: Path,
+    sprint_ref: object,
+    by_stem: dict[str, set[str]],
+    by_seq: dict[str, set[str]],
+) -> set[str] | None:
+    if isinstance(sprint_ref, str):
+        ref = sprint_ref.strip()
+        if ref in by_stem:
+            return by_stem[ref]
+        if ref in by_seq:
+            return by_seq[ref]
+        seq = sprint_number(ref)
+        if seq and seq in by_seq:
+            return by_seq[seq]
+    if path.parent.parent.name == "receipts" and path.parent.name in by_seq:
+        return by_seq[path.parent.name]
+    return None
+
+
+def inspect_receipt(
+    path: Path,
+    known_items: set[str] | None,
+    by_stem: dict[str, set[str]],
+    by_seq: dict[str, set[str]],
+    known_repos: set[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    text = read_text(path)
+    if text is None:
+        return [f"{path.name} 读不出来（编码或权限）"], []
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return [f"{path.name} 不是合法 JSON（第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}）"], []
+
+    raw_errors, raw_warnings = validate_receipt(payload)
+    errors = [f"{path.name} {line}" for line in raw_errors]
+    warnings = [f"{path.name} {line}" for line in raw_warnings]
+    if not isinstance(payload, dict):
+        return errors, warnings
+
+    items = payload.get("items")
+    result = payload.get("result")
+    task_ids = _match_sprint_ids(path, payload.get("sprint"), by_stem, by_seq)
+    if isinstance(items, list):
+        for entry in items:
+            if not isinstance(entry, str):
+                continue
+            if known_items is not None and entry not in known_items:
+                errors.append(f"{path.name} 的 items 引用 {entry}，backlog.json 里没有这个条目")
+            if task_ids is not None and entry not in task_ids:
+                if result == "completed":
+                    errors.append(f"{path.name}（completed）的 items 含不在 Sprint 任务清单中的 {entry}")
+                else:
+                    warnings.append(f"{path.name} 的 items 含不在 Sprint 任务清单中的 {entry}")
+
+    feedback = payload.get("feedback")
+    if isinstance(feedback, list) and known_items is not None:
+        for entry in feedback:
+            if not isinstance(entry, dict):
+                continue
+            fb_item = entry.get("item")
+            if isinstance(fb_item, str) and fb_item and fb_item not in known_items:
+                errors.append(f"{path.name} 的 feedback 关联 {fb_item}，backlog.json 里没有这个条目")
+
+    repo = payload.get("repo")
+    if known_repos is not None and isinstance(repo, str) and repo.strip() and repo not in known_repos:
+        warnings.append(f"{path.name} 的 repo「{repo}」未在 repos.json 注册")
+
+    return errors, warnings
+
+
+def check_receipt_files(root: Path, data: dict | None) -> tuple[list[str], list[str]]:
+    known_items = {item["id"] for _phase, item in iter_items(data) if item.get("id")} if data is not None else None
+    by_stem, by_seq = build_sprint_task_maps(root)
+    known_repos = load_repo_ids(root)
+    errors: list[str] = []
+    warnings: list[str] = []
+    for path in iter_receipt_files(root):
+        rec_errors, rec_warnings = inspect_receipt(path, known_items, by_stem, by_seq, known_repos)
+        errors.extend(rec_errors)
+        warnings.extend(rec_warnings)
+    return errors, warnings
 
 
 # ── hook 入口 ───────────────────────────────────────────────────────────────
@@ -981,15 +1686,12 @@ def hook_post_write() -> None:
     path = Path(raw) if os.path.isabs(raw) else root / raw
 
     if path.name == BACKLOG_JSON:
-        # 失效先于校验：写盘那一刻快照就旧了，校验是否通过不影响这个事实。
         invalidate_age_cache(root_of(path))
         handle_json_write(path)
-    elif path.name == "delivery.json" and path.parent == root / DOCS_DIR:
-        problems = delivery.check(root, scan_sprints, validate, parse_done)
-        if problems:
-            emit_context("PostToolUse", "[agile] 工作包校验：\n" + "\n".join(problems))
     elif path.name in SIDE_FILES:
         handle_side_write(path)
+    elif path.name.endswith(RECEIPT_SUFFIX):
+        handle_receipt_write(path, root)
     elif path.name.endswith(DONE_SUFFIX):
         handle_done_write(path, root)
     elif path.name.endswith(LEGACY_DONE_SUFFIXES):
@@ -999,8 +1701,6 @@ def hook_post_write() -> None:
             "（completed / moved_next / feedback 等价 JSON，含归档；脚本不再解析 YAML）。",
         )
     elif path.suffix == ".md" and path.name.startswith("sprint-") and path.parent.name == "sprints":
-        # 只认 sprints/ 下的 sprint-*.md：项目根放一份 sprint-notes.md 不该被当成
-        # Sprint 文件质问，这也是 scan_sprints 的扫描范围。
         base = path.parent.parent
         invalidate_age_cache(base.parent if base.name == DOCS_DIR else base)
         handle_sprint_write(path)
@@ -1019,18 +1719,24 @@ def handle_json_write(json_path: Path) -> None:
             "  常见原因：写了注释、结尾多了逗号、用了中文引号、字符串里没转义换行。"
         )
         return
+    if not isinstance(data, dict):
+        emit_block("[agile] backlog.json 顶层必须是对象。")
+        return
 
     errors, warnings = validate(data)
     if errors:
         listed = "\n".join("  · " + line for line in errors)
         emit_block(
             f"[agile] backlog.json 结构不合规（{len(errors)} 处）：\n{listed}\n"
-            "  字段说明见 agile-backlog/references/backlog-rules.md §七。"
+            "  字段说明见 agile-backlog/references/backlog-rules.md。"
         )
         return
 
+    proj_root = root_of(json_path)
     notes = list(warnings)
-    notes.extend(check_sprint_consistency(root_of(json_path), data))
+    notes.extend(check_sprint_consistency(proj_root, data))
+    notes.extend(check_backlog_cross_refs(proj_root, data))
+    notes.extend(check_backlog_repos(proj_root, data))
     if notes:
         listed = "\n".join("  · " + line for line in notes)
         emit_context(
@@ -1040,11 +1746,7 @@ def handle_json_write(json_path: Path) -> None:
 
 
 def handle_side_write(side_path: Path) -> None:
-    """risks / releases / decisions 写后校验：结构错 block，引用问题提示。
-
-    与 backlog.json 同口径——机器契约、整文件写入，结构错误当场拦；
-    跨文件引用允许多步补（先登记后建条目），提示不阻断。
-    """
+    """risks / releases / decisions / repos 写后校验：结构错 block，引用/废弃提示。"""
     label = side_path.name
     text = read_text(side_path)
     if text is None:
@@ -1069,10 +1771,10 @@ def handle_side_write(side_path: Path) -> None:
             "  字段说明见 agile-backlog/references/ 下对应 rules 文件。"
         )
         return
+    proj_root = root_of(side_path)
     notes = list(warnings)
-    backlog = load_json(root_of(side_path) / DOCS_DIR / BACKLOG_JSON)
-    if isinstance(backlog, dict):
-        notes.extend(check_side_refs(root_of(side_path), backlog, label))
+    backlog = load_json(proj_root / DOCS_DIR / BACKLOG_JSON)
+    notes.extend(check_side_refs(proj_root, backlog, label))
     if notes:
         listed = "\n".join("  · " + line for line in notes)
         emit_context(
@@ -1081,13 +1783,25 @@ def handle_side_write(side_path: Path) -> None:
         )
 
 
-def handle_done_write(done_path: Path, root: Path) -> None:
-    """回填写完立刻校验内容。
+def handle_receipt_write(receipt_path: Path, root: Path) -> None:
+    """回执允许分次写，只用 additionalContext 提示，永不 block。"""
+    backlog = load_json(root / DOCS_DIR / BACKLOG_JSON)
+    known_items = {item["id"] for _phase, item in iter_items(backlog) if item.get("id")} if backlog is not None else None
+    by_stem, by_seq = build_sprint_task_maps(root)
+    known_repos = load_repo_ids(root)
+    errors, warnings = inspect_receipt(receipt_path, known_items, by_stem, by_seq, known_repos)
+    notes = errors + warnings
+    if not notes:
+        return
+    listed = "\n".join("  · " + line for line in notes)
+    emit_context(
+        "PostToolUse",
+        f"[agile] 回执文件 {receipt_path.name} 有 {len(notes)} 处待处理：\n{listed}",
+    )
 
-    用 additionalContext 提示而不是 decision:block：回填允许分次写，中途
-    半成品不应该被打断。真正强制在 `check` 与关闭 Sprint 之前——那时内容
-    必须已经定型。
-    """
+
+def handle_done_write(done_path: Path, root: Path) -> None:
+    """回填写完立刻校验内容（additionalContext 提示，不 block）。"""
     json_path = root / DOCS_DIR / BACKLOG_JSON
     if not json_path.exists():
         return
@@ -1096,31 +1810,17 @@ def handle_done_write(done_path: Path, root: Path) -> None:
         return
     known = {item["id"] for _phase, item in iter_items(data) if item.get("id")}
     problems = inspect_done(done_path, known)
-    text = read_text(done_path)
-    if text is not None:
-        try:
-            done = parse_done(text)
-        except ValueError:
-            done = None  # inspect_done 已报 JSON 错误
-        if done is not None:
-            problems.extend(delivery.done_problems(root, done_stem(done_path.name), done))
     if not problems:
         return
     listed = "\n".join("  · " + line for line in problems)
     emit_context(
         "PostToolUse",
         f"[agile] 回填文件 {done_path.name} 有 {len(problems)} 处问题：\n{listed}\n"
-        "  口径见 agile-docs/interfaces/sprint-schema.yaml 的 done_file 段。",
+        "  口径见 sprint-schema.yaml 的 done_file 段。",
     )
 
 
 def handle_sprint_write(sprint_path: Path) -> None:
-    """Sprint 文件头写完立刻校验状态行。
-
-    用 additionalContext 而不是 decision:block：规划 Sprint 允许分次写，
-    中途还没写到文件头不该被打断。强制在 `check` 与关闭 Sprint 之前。
-    只查状态行——其余段落齐不齐由闭环检查清单负责，脚本不越位。
-    """
     text = read_text(sprint_path)
     if text is None:
         return
@@ -1136,17 +1836,10 @@ def handle_sprint_write(sprint_path: Path) -> None:
 
 
 def pending_backfills(root: Path) -> list[str]:
-    """未闭环的回填文件名（`sprints/*.done.json`）。"""
     return [done_stem(p.name) for p in iter_done_files(root)]
 
 
 def active_sprints(root: Path) -> list[tuple[str, dict]]:
-    """状态不是「已关闭」的 Sprint，包括状态缺失或写岔（unknown）的。
-
-    未知状态按 active 计是保守方向：把可能还开着的 Sprint 判成关闭，
-    会让待办条目被重复规划一遍。unknown 的显式暴露交给 describe_state
-    与 check，不靠这里静默降级。
-    """
     return [
         (stem, meta)
         for _p, stem, meta, _items in scan_sprints(root)
@@ -1155,15 +1848,7 @@ def active_sprints(root: Path) -> list[tuple[str, dict]]:
 
 
 def detect_stage(root: Path) -> str:
-    """当前处在流程的哪一步。顺序即优先级。
-
-    判据看重「最靠后的里程碑」，不是严格按层顺序：套件允许用户显式跳层
-    （agile-backlog §0），已有条目的项目不能被判回「战略层未起步」；
-    进行中的 Sprint 也比建池靠后，池耗尽仍判 active。
-    sprint 只认「待办」活条目（agile-sprint §0 的取条前置）——条目全部
-    完成/撤回的池子撑不起 Sprint，落回 backlog 段提示补池。
-    与 turn-brief.md 的阶段表一一对应；改这里要同步改那张表。
-    """
+    """当前处在流程的哪一步。顺序即优先级。"""
     docs = root / DOCS_DIR
     if not docs.is_dir():
         return ""
@@ -1221,18 +1906,11 @@ def load_briefs() -> dict[str, str]:
 
 # ── 长期待办当日快照（日缓存，只省重复计算、不改任何口径） ──────────────────────
 def age_cache_path(root: Path) -> Path:
-    """快照按项目根分文件，放临时目录；与提醒 marker 同目录但互不影响。"""
     digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"agile-age-{digest}.json"
 
 
 def age_fingerprint(root: Path) -> list[list] | None:
-    """缓存新鲜度指纹：backlog.json 与全部 Sprint md 的 (相对名, mtime_ns, size)。
-
-    mtime 只回答「缓存还新鲜吗」，绝不参与年龄计算——立项年龄的唯一来源是
-    created_at（backlog-rules §五），mtime 会随任何一次无关写动跳动。列表结构
-    与 JSON 往返后的形态一致，相等比较才有意义。backlog.json 不在 → None。
-    """
     files: list[list] = []
     json_path = root / DOCS_DIR / BACKLOG_JSON
     try:
@@ -1250,7 +1928,6 @@ def age_fingerprint(root: Path) -> list[list] | None:
 
 
 def load_age_cache(root: Path, today: date, fingerprint: list) -> dict | None:
-    """读当日快照；文件缺失、损坏、跨日、版本不符或指纹变化都返回 None（= 重算）。"""
     try:
         raw = json.loads(age_cache_path(root).read_text(encoding="utf-8"))
     except Exception:
@@ -1272,7 +1949,6 @@ def load_age_cache(root: Path, today: date, fingerprint: list) -> dict | None:
 
 
 def save_age_cache(root: Path, today: date, fingerprint: list, payload: dict) -> None:
-    """写快照（没有待复核也写负缓存）；失败静默——缓存只是加速器，不是事实源。"""
     target = age_cache_path(root)
     scratch = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
@@ -1288,7 +1964,6 @@ def save_age_cache(root: Path, today: date, fingerprint: list, payload: dict) ->
 
 
 def invalidate_age_cache(root: Path) -> None:
-    """PostToolUse 写盘后主动失效。删不掉也由指纹兜底；绝不碰提醒 marker。"""
     try:
         age_cache_path(root).unlink()
     except OSError:
@@ -1296,7 +1971,6 @@ def invalidate_age_cache(root: Path) -> None:
 
 
 def render_notice_items(due: list[dict]) -> list[str]:
-    """复核提醒的至多 3 条明细，与 review 清单同一种行格式。"""
     lines = []
     for row in due[:3]:
         history = "曾纳入 Sprint" if row["ever_planned"] else "从未纳入 Sprint"
@@ -1305,12 +1979,6 @@ def render_notice_items(due: list[dict]) -> list[str]:
 
 
 def age_snapshot(root: Path, today: date) -> dict | None:
-    """当日长期待办快照：汇总行 / 待复核数 / 提醒明细，两个 hook 路径共用。
-
-    每天首次或文件指纹变化时重算一次并写缓存，其余轮次直接命中——状态摘要与
-    复核提醒从此共用这一份，不再各自 load + scan + 计算。backlog 缺失或读不出
-    → None（与 describe_state 原行为一致：没有年龄行可注入）。
-    """
     fingerprint = age_fingerprint(root)
     if fingerprint is None:
         return None
@@ -1331,7 +1999,6 @@ def age_snapshot(root: Path, today: date) -> dict | None:
 
 
 def build_state_block(root: Path, notify_review: bool = False) -> str:
-    """每轮 / 每次会话注入状态；只有用户发言时才展开当日首次复核提醒。"""
     snapshot = age_snapshot(root, date.today())
     parts = describe_state(root, snapshot)
     body = "｜".join(parts) if parts else "agile-docs/ 已存在"
@@ -1339,7 +2006,6 @@ def build_state_block(root: Path, notify_review: bool = False) -> str:
     briefs = load_briefs()
     brief = briefs.get(stage, "") if stage else ""
     if not brief:
-        # 故意显眼：文案文件缺失或被改名时，要让模型知道自己在裸奔，而不是静默降级。
         brief = f"阶段说明缺失（{BRIEF_REL} 里没有 [{stage or '?'}] 块），按 `using-agile` 自行判断该走哪一步。"
     lines = ["<agile-state>", body, brief]
     if notify_review:
@@ -1351,11 +2017,7 @@ def build_state_block(root: Path, notify_review: bool = False) -> str:
 
 
 def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
-    """Sprint / 回填 / Backlog / ADR 的一行式摘要，两个 hook 共用。
-
-    长期待办汇总行来自当日快照（age_snapshot，可能直接命中缓存），这里不再
-    重复计算——原先状态摘要与复核提醒各算一遍年龄，是每轮三趟扫描的来源之一。
-    """
+    """Sprint / 回填 / Backlog / ADR / 仓库 / 风险 / 发布 / 决策的一行式摘要。"""
     docs = root / DOCS_DIR
     json_path = docs / BACKLOG_JSON
     parts: list[str] = []
@@ -1364,9 +2026,6 @@ def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
     if sprints:
         _path, stem, meta, _items = sprints[-1]
         seq = sprint_number(stem) or stem
-        # 状态只显示状态词：闭环注记「（执行结果来源：…）」不进这行（每轮都注入，
-        # 不能随备注长度膨胀）。写岔的状态显示成「状态未识别」而不是照抄原文——
-        # 静默降级成进行中，正是这类故障活了 9 个 Sprint 的原因。
         bits = [f"Sprint {seq}", SPRINT_LABELS[sprint_status(meta)]]
         if meta.get("周期"):
             bits.append("(" + meta["周期"] + ")")
@@ -1374,7 +2033,6 @@ def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
 
     pending = pending_backfills(root)
     if pending:
-        # 只报数量 + 至多 3 个名字：这一行每轮都进上下文，不能随项目规模线性膨胀。
         names = sorted(pending)
         shown = "、".join(names[:3]) + (" 等" if len(names) > 3 else "")
         parts.append(f"待回填 {len(pending)} 个（{shown}）")
@@ -1386,15 +2044,26 @@ def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
     data = load_json(json_path) if json_path.exists() else None
     if data is not None:
         stats = compute_stats(data)
-        parts.append(f"Backlog {stats['total']} 条 / {stats['points']} 点（已确认 {stats['confirmed']}）")
+        parts.append(
+            f"Backlog {stats['total']} 条（待开发 {stats['todo']}，阻塞 {stats['blocked']}，"
+            f"已后置 {stats['deferred']}，已确认 {stats['confirmed']}）"
+        )
         if snapshot:
             parts.extend(snapshot["summary"])
 
     adr_text = read_text(docs / ADR_MD)
     if adr_text:
-        total, proposed = parse_adr(adr_text)
-        if total:
-            parts.append(f"ADR {total} 条（{proposed} 条 Proposed 待拍板）" if proposed else f"ADR {total} 条")
+        counts = adr_counts(parse_adr_entries(adr_text))
+        if counts["total"]:
+            parts.append(
+                f"ADR {counts['total']} 条（Accepted {counts['Accepted']} / "
+                f"Superseded {counts['Superseded']} / Proposed {counts['Proposed']}）"
+            )
+
+    repos = load_json(docs / REPOS_JSON) if (docs / REPOS_JSON).exists() else None
+    if isinstance(repos, dict):
+        rows = [row for row in (repos.get("repos") or []) if isinstance(row, dict)]
+        parts.append(f"仓库 {len(rows)} 个")
 
     risks = load_json(docs / RISKS_JSON) if (docs / RISKS_JSON).exists() else None
     if isinstance(risks, dict):
@@ -1410,7 +2079,6 @@ def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
     if isinstance(decisions, dict):
         parts.append(f"决策 {len(decisions.get('decisions') or [])} 条")
 
-    parts.extend(delivery.summary(root, scan_sprints))
     return parts
 
 
@@ -1418,14 +2086,13 @@ def hook_session() -> None:
     payload = read_stdin_json()
     root = payload_root(payload)
     if not (root / DOCS_DIR).is_dir():
-        return  # 项目没启用敏捷套件 → 完全沉默
+        return
     emit_context("SessionStart", build_state_block(root))
 
 
 # ── 本轮 triage（UserPromptSubmit） ─────────────────────────────────────────
 SKIP_KEYWORD = "no-agile"
 
-# 只为「建立或改动规划」提示；写代码、修 bug、查日志不该被念。
 PLANNING_SIGNALS = (
     "规划", "路线图", "roadmap", "backlog", "sprint", "迭代", "待办",
     "用户故事", "优先级", "拆解", "里程碑", "mvp", "敏捷", "adr",
@@ -1435,24 +2102,19 @@ ROUTING_LINE = "纯执行任务（写码 / 修 bug / 查日志）直接做；动
 
 
 def hint_marker(root: Path, session: str) -> Path:
-    """同一会话只提示一次的新项目提示位；无 session_id 时退化为「同项目同一天一次」。"""
     key = session or (str(root) + time.strftime("%Y-%m-%d"))
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"agile-hint-{digest}.marker"
 
 
 def review_marker(root: Path) -> Path:
-    """长期待办按项目 + 本地日期去重，避免换会话在同一天反复提醒。"""
     key = str(root) + time.strftime("%Y-%m-%d")
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"agile-review-{digest}.marker"
 
 
 def claim_day_marker(marker: Path) -> bool:
-    """原子领取当日额度：O_CREAT|O_EXCL 由系统保证唯一，并发会话只有一个成功。
-
-    建不了文件（临时目录不可写等）也返回 False——宁可漏一次提醒，不重复打扰。
-    """
+    """原子领取当日额度：O_CREAT|O_EXCL 由系统保证唯一，并发会话只有一个成功。"""
     try:
         fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except OSError:
@@ -1467,7 +2129,6 @@ def claim_day_marker(marker: Path) -> bool:
 
 
 def claim_review_notice(root: Path, briefs: dict[str, str], snapshot: dict | None) -> str:
-    """领取当日提醒额度并展开至多三条明细；年龄快照由 build_state_block 共享传入。"""
     if not snapshot or not snapshot["due_count"]:
         return ""
     if not claim_day_marker(review_marker(root)):
@@ -1492,13 +2153,10 @@ def hook_prompt() -> None:
         return
     lowered = prompt.lower()
     if SKIP_KEYWORD in lowered:
-        return  # 用户本轮明确不要敏捷
+        return
 
     root = payload_root(payload)
     if (root / DOCS_DIR).is_dir():
-        # 长会话被 compact 后 SessionStart 的内容会丢，这里每轮补：状态 + 本阶段该做什么。
-        # 只要 agile-docs/ 存在就注入，哪怕 backlog.json 还没建——战略层做到一半才最需要。
-        # 长期待办明细只在用户发言时展开，避免 SessionStart 提前消耗当日提醒额度。
         emit_context("UserPromptSubmit", build_state_block(root, notify_review=True))
         return
 
@@ -1525,11 +2183,7 @@ def hook_prompt() -> None:
 
 # ── Sprint 历史与趋势（trend / report 的数据层） ─────────────────────────────
 def iter_history_sprint_files(root: Path):
-    """flat + archive/ 两层的 sprint-*.md，只给 trend / report 用。
-
-    scan_sprints 的平铺契约是**状态检测口径**——archive 必须对检测与对账不可见；
-    趋势恰恰消费归档历史，所以单独一条遍历，不共用平铺契约。
-    """
+    """flat + archive/ 两层的 sprint-*.md，只给 trend / report 用。"""
     for rel in SPRINT_DIRS:
         for directory in (root / rel, root / rel / "archive"):
             if not directory.is_dir():
@@ -1544,11 +2198,6 @@ def iter_history_sprint_files(root: Path):
 
 
 def parse_status_suggestions(text: str) -> tuple[list[str], list[str]]:
-    """条目状态建议行：`- T-001：已完成（…）` / `- T-003：移至下个Sprint（…）`。
-
-    行级扫描，只认「- ID：」开头且 ID 合规的行——任务清单行没有冒号，天然不
-    匹配。这是人工确认关闭的 Sprint 在没有 .done 文件时的完成/顺延来源。
-    """
     completed: list[str] = []
     moved: list[str] = []
     for line in text.splitlines():
@@ -1574,11 +2223,6 @@ def find_done_for(sprint_path: Path) -> Path | None:
 
 
 def sprint_history(root: Path) -> list[dict]:
-    """已关闭 Sprint 的承诺/完成/顺延明细，按序号升序。
-
-    完成来源优先 .done(.processed).json（结构化回填），人工确认关闭的 Sprint
-    没有 done 文件，退回「条目状态建议」行。只收状态 closed 的 Sprint。
-    """
     rows: list[dict] = []
     for path in iter_history_sprint_files(root):
         text = read_text(path)
@@ -1592,7 +2236,7 @@ def sprint_history(root: Path) -> list[dict]:
             try:
                 done = parse_done(read_text(done_path) or "")
             except ValueError:
-                done = None  # 坏 JSON 回填退回人工建议行，check 会另报格式错
+                done = None
         if done is not None:
             completed, moved = list(done["completed"]), list(done["moved_next"])
             source = "done"
@@ -1611,40 +2255,47 @@ def sprint_history(root: Path) -> list[dict]:
 
 
 def render_trend_lines(root: Path, compact: bool = False) -> list[str]:
-    """Sprint 趋势：承诺/完成点、完成率、顺延与反复顺延。compact 只出汇总行。"""
+    """Sprint 趋势：承诺/完成条数（含 S/M/L 分布）、顺延与反复顺延。"""
     rows = sprint_history(root)
     if not rows:
         return ["没有已关闭的 Sprint，暂无趋势。"]
     lines: list[str] = [] if compact else [f"Sprint 趋势（已关闭 {len(rows)} 个）："]
-    done_points: list[int] = []
+    done_counts: list[int] = []
     moved_counts: dict[str, int] = {}
     for row in rows:
-        committed = {ident: points for ident, points in row["items"]}
+        committed = {ident: size for ident, size in row["items"]}
         done_ids = [ident for ident in row["completed"] if ident in committed]
         moved_ids = [ident for ident in row["moved_next"] if ident in committed]
         for ident in moved_ids:
             moved_counts[ident] = moved_counts.get(ident, 0) + 1
-        all_points = sum(points or 0 for points in committed.values())
-        c_points = sum(committed[ident] or 0 for ident in done_ids)
-        if all_points:
-            done_points.append(c_points)
-            rate = f"承诺 {all_points} 点 / 完成 {c_points} 点"
-        else:
-            rate = f"条目 {len(done_ids)}/{len(committed)} 完成"
+        done_counts.append(len(done_ids))
+        size_counts: dict[str, int] = {size: 0 for size in SIZES}
+        unmarked = 0
+        for ident in done_ids:
+            sz = committed[ident]
+            if sz in SIZES:
+                size_counts[sz] += 1
+            else:
+                unmarked += 1
+        if unmarked:
+            size_counts["未标"] = unmarked
         if not compact:
-            lines.append(f"- {row['stem']}：{rate}，{len(moved_ids)} 顺延（{row['source']}）")
-    if done_points:
-        recent = done_points[-3:]
+            lines.append(
+                f"- {row['stem']}：承诺 {len(committed)} 条 / 完成 {len(done_ids)} 条"
+                f"（{format_size_counts(size_counts)}），{len(moved_ids)} 顺延（{row['source']}）"
+            )
+    if done_counts:
+        recent = done_counts[-3:]
         avg = sum(recent) / len(recent)
-        lines.append(f"近 {len(recent)} 个 Sprint 平均完成 {avg:.1f} 点（velocity）")
+        lines.append(f"近 {len(recent)} 个 Sprint 平均完成 {avg:.1f} 条")
     repeated = sorted(ident for ident, count in moved_counts.items() if count >= 2)
     if repeated:
-        lines.append(f"反复顺延（≥2 次，估点/范围信号）：{'、'.join(repeated)}")
+        lines.append(f"反复顺延（≥2 次，拆解/范围信号）：{'、'.join(repeated)}")
     return lines
 
 
 def render_report_lines(root: Path) -> list[str]:
-    """一页纸状态（stdout，不落文件）：战略/Backlog/风险/发布/决策/趋势。"""
+    """一页纸状态（stdout，不落文件）：战略/Backlog/风险/发布/决策/仓库/趋势。"""
     docs = root / DOCS_DIR
     parts: list[str] = ["agile 状态一页纸"]
 
@@ -1654,19 +2305,41 @@ def render_report_lines(root: Path) -> list[str]:
     ]
     adr_text = read_text(docs / ADR_MD)
     if adr_text:
-        total, proposed = parse_adr(adr_text)
-        bits.append(f"ADR {total} 条" + (f"（{proposed} Proposed 待拍板）" if proposed else ""))
+        counts = adr_counts(parse_adr_entries(adr_text))
+        bits.append(
+            f"ADR {counts['total']} 条（Accepted {counts['Accepted']} / "
+            f"Superseded {counts['Superseded']} / Proposed {counts['Proposed']}）"
+        )
     else:
         bits.append("ADR ❌")
     parts.append("- 战略：" + " / ".join(bits))
 
     vision_text = read_text(docs / "VISION.md")
     if vision_text:
+        positioning = ""
+        fallback = ""
         for line in vision_text.splitlines():
             stripped = line.strip()
-            if stripped and not stripped.startswith("#"):
-                parts.append("- 定位：" + stripped[:40] + ("…" if len(stripped) > 40 else ""))
-                break
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("|"):
+                cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+                if len(cells) >= 2 and cells[0] == "一句话定位" and cells[1]:
+                    positioning = cells[1]
+                    break
+                continue
+            if stripped.startswith(">"):
+                meta_body = stripped[1:].strip()
+                if meta_body.startswith((BASELINE_DATE_KEY, "基线来源")):
+                    continue
+                if not fallback:
+                    fallback = meta_body
+                continue
+            if not fallback:
+                fallback = stripped
+        chosen = positioning or fallback
+        if chosen:
+            parts.append("- 定位：" + chosen[:40] + ("…" if len(chosen) > 40 else ""))
 
     sprints = scan_sprints(root)
     if sprints:
@@ -1679,7 +2352,10 @@ def render_report_lines(root: Path) -> list[str]:
     data, problem = read_backlog(docs / BACKLOG_JSON)
     if data is not None:
         stats = compute_stats(data)
-        parts.append(f"- Backlog：{stats['total']} 条 / {stats['points']} 点（已确认 {stats['confirmed']}）")
+        parts.append(
+            f"- Backlog：{stats['total']} 条（{format_size_counts(stats['by_size'])}；"
+            f"待开发 {stats['todo']}，阻塞 {stats['blocked']}，已后置 {stats['deferred']}，已确认 {stats['confirmed']}）"
+        )
         for line in backlog_age_summary(collect_backlog_age(data, sprints, date.today())):
             parts.append("  " + line)
     else:
@@ -1687,7 +2363,6 @@ def render_report_lines(root: Path) -> list[str]:
 
     for line in render_side_lines(root):
         parts.append(line)
-    parts.extend("- " + line for line in delivery.summary(root, scan_sprints))
     decisions = load_json(docs / DECISIONS_JSON) if (docs / DECISIONS_JSON).exists() else None
     if isinstance(decisions, dict):
         recent = [row for row in (decisions.get("decisions") or []) if isinstance(row, dict)][-3:]
@@ -1699,20 +2374,50 @@ def render_report_lines(root: Path) -> list[str]:
     return parts
 
 
+# ── Git 助手（仅 drift 与 close 调用，argv 列表、无 shell） ────────────────────
+def resolve_repo_path(root: Path, raw_path: str) -> Path:
+    return Path(raw_path) if os.path.isabs(raw_path) else (root / raw_path)
+
+
+def run_git(repo_path: Path, git_args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo_path), *git_args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+
+def _git_repo_accessible(repo_path: Path) -> bool:
+    if not repo_path.is_dir():
+        return False
+    try:
+        res = run_git(repo_path, ["rev-parse", "--git-dir"])
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 # ── 命令行 ──────────────────────────────────────────────────────────────────
-USAGE = """agile.py —— Backlog 与工作包交付（标准库 only，零正则）
+USAGE = """agile.py —— Backlog 校验、统计、ADR 视图、漂移检测与关轮聚合（标准库 only，零正则）
 
-  stats   [项目根]   打印统计（每次全量重算，已撤回不计入；backlog.json 只装待办池）
-  review  [项目根]   只读列出长期未完成、Sprint 历史与复核状态
-  check   [项目根]   结构校验 + Sprint 对账 + 回填与工作包验收来源 + risks/releases/decisions，有问题返回 1
-  trend   [项目根]   已关闭 Sprint 趋势：承诺/完成点、顺延与反复顺延条目
-  report  [项目根]   一页纸状态：战略/Backlog/风险/发布/决策/趋势
-  brief   [项目根]   打印当前阶段与每轮基础注入原文（排查 hook 用）
-  work    <子命令> --root <中枢根>   工作包 plan/status/export/submit/accept/finish/close（work --help）
+  stats      [中枢根]                                  打印统计（每次全量重算，已撤回不计入）
+  review     [中枢根]                                  只读列出长期未完成（待开发）、Sprint 历史与复核状态
+  check      [中枢根]                                  结构校验 + Sprint 对账 + 回填/回执 + ADR/仓库/跨文件引用与新鲜度，有问题返回 1
+  trend      [中枢根]                                  已关闭 Sprint 趋势：承诺/完成条数（含 S/M/L）、顺延与反复顺延
+  report     [中枢根]                                  一页纸状态：战略/Backlog/风险/发布/决策/仓库/趋势
+  brief      [中枢根]                                  打印当前阶段与每轮基础注入原文（排查 hook 用）
+  adr-active [中枢根] [--stdout]                       从 ADR.md 生成只读生效视图 agile-docs/ADR-ACTIVE.md
+  drift      [中枢根] [--fetch] [--base <ref>]         查看各注册仓库自 last_sha 起的增量提交（不修改任何文件）
+             [--mark <repo> <sha>]                     原子更新 repos.json 中指定仓库的 last_sha 游标
+  close      [Sprint主名] [中枢根] [--move ID]...      聚合回执生成 .done.json 并按条件推进 repos.json 的 last_sha
+             [--no-advance-sha]                        仅生成 .done.json，不自动推进 last_sha
 
-  hook-post-write    hook 入口：写完文件后校验（decision:block = 需要模型处理）
-  hook-session       hook 入口：会话开始注入敏捷状态
-  hook-prompt        hook 入口：每轮判断本轮要不要走敏捷流程
+  hook-post-write                                      hook 入口：写完文件后校验（decision:block = 需要模型处理）
+  hook-session                                         hook 入口：会话开始注入敏捷状态
+  hook-prompt                                          hook 入口：每轮判断本轮要不要走敏捷流程
 """
 
 
@@ -1723,7 +2428,6 @@ def resolve(root_arg: str | None) -> tuple[Path, Path, Path]:
 
 
 def read_backlog(json_path: Path) -> tuple[dict | None, str]:
-    """读 backlog.json，返回 (数据, 问题描述)。问题为空串表示读到了。"""
     if not json_path.exists():
         return None, f"找不到 {json_path}"
     data = load_json(json_path)
@@ -1735,7 +2439,7 @@ def cli_stats(root_arg: str | None) -> int:
     data, problem = read_backlog(json_path)
     if data is None:
         print(problem)
-        print("  旧表格格式：由 agent 按 agile-backlog/references/backlog-rules.md §七 一次性转写")
+        print("  请检查 agile-docs/backlog.json（口径见 agile-backlog/references/backlog-rules.md）")
         return 1
     print("\n".join(render_stats_lines(compute_stats(data))))
     report = collect_backlog_age(data, scan_sprints(root), date.today())
@@ -1747,12 +2451,11 @@ def cli_stats(root_arg: str | None) -> int:
 
 
 def cli_review(root_arg: str | None) -> int:
-    """打印长期待办完整清单；只读，有待复核条目也不返回失败。"""
     root, json_path, _md_path = resolve(root_arg)
     data, problem = read_backlog(json_path)
     if data is None:
         print(problem)
-        print("  旧表格格式：由 agent 按 agile-backlog/references/backlog-rules.md §七 一次性转写")
+        print("  请检查 agile-docs/backlog.json（口径见 agile-backlog/references/backlog-rules.md）")
         return 1
     report = collect_backlog_age(data, scan_sprints(root), date.today())
     print("\n".join(render_review_lines(report)))
@@ -1761,9 +2464,6 @@ def cli_review(root_arg: str | None) -> int:
 
 def cli_check(root_arg: str | None) -> int:
     root, json_path, md_path = resolve(root_arg)
-    # Sprint 头单独先查：它和 backlog.json 无关，backlog 缺失或写坏时这条
-    # 照样要报出来——状态词写岔正是「阶段判错」的上游，不该被另一个文件的
-    # 错误挡住。
     problems: list[str] = ["Sprint 头：" + line for line in check_sprint_headers(root)]
 
     data, problem = read_backlog(json_path)
@@ -1774,7 +2474,12 @@ def cli_check(root_arg: str | None) -> int:
         problems.extend("结构：" + line for line in errors)
         problems.extend("规范：" + line for line in warnings)
         problems.extend("跨文件：" + line for line in check_sprint_consistency(root, data))
+        problems.extend("跨文件：" + line for line in check_backlog_cross_refs(root, data))
         problems.extend("回填：" + line for line in check_done_files(root, data))
+
+    rec_errors, rec_warnings = check_receipt_files(root, data)
+    problems.extend("回执：" + line for line in rec_errors)
+    problems.extend("规范[回执]：" + line for line in rec_warnings)
 
     for name in SIDE_FILES:
         path = root / DOCS_DIR / name
@@ -1787,22 +2492,25 @@ def cli_check(root_arg: str | None) -> int:
         errors, warnings = SIDE_VALIDATORS[name](payload, date.today())
         problems.extend(f"结构[{name}]：" + line for line in errors)
         problems.extend(f"规范[{name}]：" + line for line in warnings)
-        if data is not None:
-            problems.extend(f"跨文件[{name}]：" + line for line in check_side_refs(root, data, name))
+        problems.extend(f"跨文件[{name}]：" + line for line in check_side_refs(root, data, name))
+
+    problems.extend(check_adr_files(root))
+    problems.extend("新鲜度：" + line for line in check_doc_freshness(root))
 
     problems.extend(
         "回填：" + f"{p.name} 是旧格式 YAML，需转写为 .done.json（agent 一次性，含归档；脚本不提供 migrate）"
         for p in legacy_done_files(root)
     )
-    problems.extend("工作包：" + line for line in delivery.check(root, scan_sprints, validate, parse_done))
 
     if md_path.exists():
-        # PRODUCT-BACKLOG.md 已随 5.6.0 退役：不再生成、不再比对，只提醒清理。
         print(f"提示：{md_path.name} 已不再生成（遗留产物，确认无自定义内容后可删除）")
 
     if not problems:
         stats = compute_stats(data)
-        print(f"通过：{stats['total']} 条 / {stats['points']} 点，结构 / 对账 / 回填 / Sprint 头 / 小文件全过")
+        print(
+            f"通过：{stats['total']} 条（{format_size_counts(stats['by_size'])}），"
+            "结构 / 对账 / 回填 / 回执 / Sprint 头 / ADR / 仓库 / 小文件全过"
+        )
         for line in render_side_lines(root):
             print(line)
         return 0
@@ -1813,14 +2521,12 @@ def cli_check(root_arg: str | None) -> int:
 
 
 def cli_trend(root_arg: str | None) -> int:
-    """打印已关闭 Sprint 的趋势；只读。"""
     root = Path(root_arg) if root_arg else Path.cwd()
     print("\n".join(render_trend_lines(root)))
     return 0
 
 
 def cli_report(root_arg: str | None) -> int:
-    """一页纸状态（stdout，不落文件）——给汇报/复盘当素材。"""
     root = Path(root_arg) if root_arg else Path.cwd()
     if not (root / DOCS_DIR).is_dir():
         print("没有 agile-docs/：项目未启用敏捷套件。")
@@ -1830,7 +2536,6 @@ def cli_report(root_arg: str | None) -> int:
 
 
 def cli_brief(root_arg: str | None) -> int:
-    """打印当前阶段与将要注入的内容——排查「hook 为什么没说话」时用这个。"""
     root = Path(root_arg) if root_arg else Path.cwd()
     if not (root / DOCS_DIR).is_dir():
         print("没有 agile-docs/：视为新项目，只在提问命中规划类词时提示一次入口（同会话一次）")
@@ -1845,6 +2550,407 @@ def cli_brief(root_arg: str | None) -> int:
     return 0
 
 
+def cli_adr_active(args: list[str]) -> int:
+    to_stdout = False
+    positionals: list[str] = []
+    for arg in args:
+        if arg == "--stdout":
+            to_stdout = True
+        elif arg.startswith("-"):
+            print(f"adr-active: 未知选项 {arg}")
+            return 1
+        else:
+            positionals.append(arg)
+    if len(positionals) > 1:
+        print("用法：agile.py adr-active [中枢根] [--stdout]")
+        return 1
+    root = Path(positionals[0]) if positionals else Path.cwd()
+    adr_path = root / DOCS_DIR / ADR_MD
+    adr_text = read_text(adr_path) if adr_path.exists() else None
+    if adr_text is None:
+        print(f"找不到 {adr_path}")
+        return 1
+    rendered = render_adr_active(adr_text)
+    if to_stdout:
+        sys.stdout.write(rendered)
+        return 0
+    out_path = root / DOCS_DIR / ADR_ACTIVE_MD
+    atomic_write_text(out_path, rendered)
+    entries = parse_adr_entries(adr_text)
+    active_count = sum(1 for entry in entries if entry["state"] == "Accepted")
+    digest = adr_source_digest(adr_text)
+    print(f"已生成 {out_path}（生效 {active_count} 条 / 共 {len(entries)} 条，摘要 {digest}）")
+    return 0
+
+
+def cli_drift(args: list[str]) -> int:
+    fetch = False
+    base_opt: str | None = None
+    mark: tuple[str, str] | None = None
+    positionals: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--fetch":
+            fetch = True
+            idx += 1
+        elif arg == "--base":
+            if idx + 1 >= len(args):
+                print("drift: --base 需要参数 <ref>")
+                return 1
+            base_opt = args[idx + 1]
+            idx += 2
+        elif arg == "--mark":
+            if idx + 2 >= len(args):
+                print("drift: --mark 需要两个参数 <repo> <sha>")
+                return 1
+            mark = (args[idx + 1], args[idx + 2])
+            idx += 3
+        elif arg.startswith("-"):
+            print(f"drift: 未知选项 {arg}")
+            return 1
+        else:
+            positionals.append(arg)
+            idx += 1
+    if len(positionals) > 1:
+        print("用法：agile.py drift [项目根] [--fetch] [--base <ref>] [--mark <repo> <sha>]")
+        return 1
+
+    root = Path(positionals[0]) if positionals else Path.cwd()
+    repos_path = root / DOCS_DIR / REPOS_JSON
+    if not repos_path.exists():
+        print(f"找不到 {repos_path}：请先配置仓库注册表（repos.json, schema: 2）。")
+        return 1
+    payload = load_json(repos_path)
+    if payload is None:
+        print(f"{repos_path} 不是合法 JSON")
+        return 1
+    errors, _warnings = validate_repos(payload, date.today())
+    if errors:
+        print("repos.json 结构不合规：")
+        for line in errors:
+            print("  · " + line)
+        return 1
+
+    repos = payload["repos"]
+    if mark is not None:
+        mark_repo, mark_sha = mark
+        mark_sha = mark_sha.strip()
+        if not mark_sha:
+            print("drift: --mark 的 sha 不能为空")
+            return 1
+        target_entry = next((entry for entry in repos if entry.get("id") == mark_repo), None)
+        if target_entry is None:
+            print(f"drift: repos.json 中找不到仓库「{mark_repo}」")
+            return 1
+        old_sha = target_entry.get("last_sha") or ""
+        target_entry["last_sha"] = mark_sha
+        atomic_write_text(repos_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        print(f"[{mark_repo}] last_sha 已更新：{old_sha or '（未设）'} -> {mark_sha}")
+        return 0
+
+    if not repos:
+        print("repos.json 未登记任何仓库。")
+        return 0
+
+    for entry in repos:
+        repo_id = entry["id"]
+        raw_path = (entry.get("path") or "").strip()
+        if not raw_path:
+            print(f"[{repo_id}] 无本地路径/不可访问，请人工粘贴 git log --stat 摘要。")
+            continue
+        repo_path = resolve_repo_path(root, raw_path)
+        if not _git_repo_accessible(repo_path):
+            print(f"[{repo_id}] 无本地路径/不可访问，请人工粘贴 git log --stat 摘要。")
+            continue
+        if fetch:
+            try:
+                fres = run_git(repo_path, ["fetch"])
+                if fres.returncode != 0:
+                    print(f"[{repo_id}] 警告：git fetch 失败：{fres.stderr.strip()}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[{repo_id}] 警告：git fetch 异常：{exc}")
+        target = (entry.get("branch") or "").strip() or "HEAD"
+        base = base_opt if base_opt is not None else (entry.get("last_sha") or "").strip()
+        try:
+            head_res = run_git(repo_path, ["rev-parse", "--short", target])
+            head_sha = head_res.stdout.strip() if head_res.returncode == 0 else "unknown"
+        except (OSError, subprocess.SubprocessError):
+            head_sha = "unknown"
+        if not base:
+            print(
+                f"[{repo_id}] 未设 last_sha，当前 HEAD={head_sha}；"
+                f"请传 --base HEAD~10 查看或 --mark {repo_id} {head_sha} 初始化游标。"
+            )
+            continue
+        try:
+            check_res = run_git(repo_path, ["cat-file", "-e", f"{base}^{{commit}}"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[{repo_id}] 无法检查基准提交 {base}：{exc}")
+            continue
+        if check_res.returncode != 0:
+            print(
+                f"[{repo_id}] 基准提交 {base} 不可达（可能已 rebase/force-push）；"
+                f"请传 --base HEAD~10 查看或 --mark {repo_id} {head_sha} 重设游标。"
+            )
+            continue
+        try:
+            log_res = run_git(repo_path, ["log", "--no-merges", "--stat", f"{base}..{target}"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[{repo_id}] git log 异常：{exc}")
+            continue
+        if log_res.returncode != 0:
+            print(f"[{repo_id}] git log 失败：{log_res.stderr.strip()}")
+            continue
+        if not log_res.stdout.strip():
+            print(f"[{repo_id}] 无增量变动（{base}..{target}）")
+        else:
+            print(f"[{repo_id}] {base}..{target}（HEAD={head_sha}）")
+            print(log_res.stdout.rstrip())
+    return 0
+
+
+def cli_close(args: list[str]) -> int:
+    forced_moves: list[str] = []
+    advance_sha = True
+    positionals: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--move":
+            if idx + 1 >= len(args):
+                print("close: --move 需要参数 <ID>")
+                return 1
+            move_id = args[idx + 1]
+            if not is_item_id(move_id):
+                print(f"close: --move 的 ID「{move_id}」不合规（T-/F-/C-/B- + 3~4 位数字）")
+                return 1
+            forced_moves.append(move_id)
+            idx += 2
+        elif arg == "--no-advance-sha":
+            advance_sha = False
+            idx += 1
+        elif arg.startswith("-"):
+            print(f"close: 未知选项 {arg}")
+            return 1
+        else:
+            positionals.append(arg)
+            idx += 1
+
+    if len(positionals) == 0:
+        sprint_stem = None
+        root = Path.cwd()
+    elif len(positionals) == 1:
+        if Path(positionals[0]).is_dir():
+            sprint_stem = None
+            root = Path(positionals[0])
+        else:
+            sprint_stem = positionals[0]
+            root = Path.cwd()
+    elif len(positionals) == 2:
+        sprint_stem = positionals[0]
+        root = Path(positionals[1])
+    else:
+        print("用法：agile.py close [Sprint主名] [中枢根] [--move ID]... [--no-advance-sha]")
+        return 1
+
+    sprints = scan_sprints(root)
+    if sprint_stem is not None:
+        normalized_stem = sprint_stem[:-3] if sprint_stem.endswith(".md") else sprint_stem
+        matches = [row for row in sprints if row[1] == normalized_stem]
+        if not matches:
+            print(f"close: 找不到 Sprint「{normalized_stem}」")
+            return 1
+        if len(matches) > 1:
+            print(f"close: 找到多个同名 Sprint「{normalized_stem}」，请先清理重复文件")
+            return 1
+        selected = matches[0]
+    else:
+        active = [row for row in sprints if sprint_status(row[2]) != "closed"]
+        if len(active) == 0:
+            print("close: 找不到活跃 Sprint，请显式指定 Sprint 主名。")
+            return 1
+        if len(active) > 1:
+            stems = "、".join(row[1] for row in active)
+            print(f"close: 存在多个活跃 Sprint，请显式指定 Sprint 主名：{stems}")
+            return 1
+        selected = active[0]
+
+    sprint_path, stem, _meta, task_items = selected
+    task_ids: list[str] = []
+    seen_task: set[str] = set()
+    for ident, _size in task_items:
+        if ident not in seen_task:
+            task_ids.append(ident)
+            seen_task.add(ident)
+
+    unknown_moves = [ident for ident in forced_moves if ident not in seen_task]
+    if unknown_moves:
+        print(f"close: --move 包含不在 {stem} 任务清单中的 ID：{'、'.join(unknown_moves)}")
+        return 1
+
+    seq = sprint_number(stem)
+    if not seq:
+        print(f"close: 无法从 Sprint 主名「{stem}」提取序号")
+        return 1
+
+    receipt_dir = sprint_path.parent / "receipts" / seq
+    receipt_paths: list[Path] = []
+    if receipt_dir.is_dir():
+        receipt_paths = sorted(
+            path for path in receipt_dir.iterdir() if path.is_file() and path.name.endswith(RECEIPT_SUFFIX)
+        )
+    if not receipt_paths:
+        print(f"找不到回执文件（{receipt_dir}/*{RECEIPT_SUFFIX}）。单仓模式请直接编写 {stem}{DONE_SUFFIX}。")
+        return 1
+
+    backlog_path = root / DOCS_DIR / BACKLOG_JSON
+    backlog = load_json(backlog_path) if backlog_path.exists() else None
+    known_items = {item["id"] for _p, item in iter_items(backlog) if item.get("id")} if backlog is not None else None
+    by_stem, by_seq = build_sprint_task_maps(root)
+    known_repos = load_repo_ids(root)
+
+    receipts: list[tuple[Path, dict]] = []
+    fatal_errors: list[str] = []
+    nonfatal_warnings: list[str] = []
+    for path in receipt_paths:
+        rec_errors, rec_warnings = inspect_receipt(path, known_items, by_stem, by_seq, known_repos)
+        fatal_errors.extend(rec_errors)
+        nonfatal_warnings.extend(rec_warnings)
+        if not rec_errors:
+            loaded = load_json(path)
+            if loaded is None:
+                fatal_errors.append(f"{path.name} 不是合法 JSON")
+                continue
+            for entry in loaded.get("items") or []:
+                if loaded.get("result") == "completed" and entry not in seen_task:
+                    fatal_errors.append(f"{path.name}（completed）包含不在 {stem} 任务清单中的 {entry}")
+            receipts.append((path, loaded))
+
+    if fatal_errors:
+        print(f"close: 回执校验失败（{len(fatal_errors)} 处）：")
+        for line in fatal_errors:
+            print("  · " + line)
+        return 1
+
+    for line in nonfatal_warnings:
+        print(f"警告：{line}")
+
+    print(f"回执汇总（{stem}，共 {len(receipts)} 份）：")
+    item_results: dict[str, list[str]] = {ident: [] for ident in task_ids}
+    merged_feedback: list[dict] = []
+    seen_feedback: set[str] = set()
+    by_repo: dict[str, list[dict]] = {}
+
+    for path, rec in receipts:
+        unit = path.name[: -len(RECEIPT_SUFFIX)]
+        repo_id = rec["repo"]
+        items_str = "、".join(rec["items"])
+        checks_str = (rec.get("checks") or "").strip() or "（无）"
+        changed_str = "、".join(rec.get("changed_files") or []) or "（无）"
+        contract_str = (rec.get("contract_changed") or "").strip() or "无"
+        print(
+            f"- {unit}｜repo={repo_id}｜result={rec['result']}｜items={items_str}｜"
+            f"checks={checks_str}｜changed_files={changed_str}｜contract_changed={contract_str}"
+        )
+        for ident in rec["items"]:
+            if ident in item_results:
+                item_results[ident].append(rec["result"])
+        for entry in rec.get("feedback") or []:
+            key = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+            if key not in seen_feedback:
+                seen_feedback.add(key)
+                merged_feedback.append(entry)
+        by_repo.setdefault(repo_id, []).append(rec)
+
+    forced_move_set = set(forced_moves)
+    completed: list[str] = []
+    moved_next: list[str] = []
+    for ident in task_ids:
+        results = item_results[ident]
+        if ident not in forced_move_set and results and all(res == "completed" for res in results):
+            completed.append(ident)
+        else:
+            moved_next.append(ident)
+
+    done_payload = {
+        "completed": completed,
+        "moved_next": moved_next,
+        "feedback": merged_feedback,
+    }
+    done_path = sprint_path.parent / f"{stem}{DONE_SUFFIX}"
+    atomic_write_text(done_path, json.dumps(done_payload, ensure_ascii=False, indent=2) + "\n")
+    print(f"已生成回填文件：{done_path}（完成 {len(completed)} 条，顺延 {len(moved_next)} 条，feedback {len(merged_feedback)} 条）")
+
+    if advance_sha:
+        repos_path = root / DOCS_DIR / REPOS_JSON
+        if repos_path.exists():
+            repos_payload = load_json(repos_path)
+            if repos_payload is None:
+                print(f"警告：{repos_path} 不是合法 JSON，跳过 last_sha 推进。")
+            else:
+                repo_errors, _rw = validate_repos(repos_payload, date.today())
+                if repo_errors:
+                    print("警告：repos.json 结构不合规，跳过 last_sha 推进。")
+                else:
+                    repo_index = {entry["id"]: entry for entry in repos_payload["repos"]}
+                    updated = False
+                    print("last_sha 推进：")
+                    for repo_id, repo_receipts in by_repo.items():
+                        reasons: list[str] = []
+                        if not all(r["result"] == "completed" for r in repo_receipts):
+                            reasons.append("含 partial/blocked")
+                        if any(bool((r.get("contract_changed") or "").strip()) for r in repo_receipts):
+                            reasons.append("含 contract_changed")
+                        if reasons:
+                            print(
+                                f"  {repo_id}: 未自动推进 last_sha（{'、'.join(reasons)}），"
+                                f"请人工核对后执行 agile.py drift --mark {repo_id} <sha>"
+                            )
+                            continue
+                        entry = repo_index.get(repo_id)
+                        if entry is None:
+                            print(f"  {repo_id}: 未在 repos.json 注册，未自动推进 last_sha")
+                            continue
+                        raw_path = (entry.get("path") or "").strip()
+                        if not raw_path:
+                            print(
+                                f"  {repo_id}: 无本地路径，未自动推进 last_sha，"
+                                f"请人工核对后执行 agile.py drift --mark {repo_id} <sha>"
+                            )
+                            continue
+                        repo_path = resolve_repo_path(root, raw_path)
+                        if not _git_repo_accessible(repo_path):
+                            print(
+                                f"  {repo_id}: 本地路径不可访问，未自动推进 last_sha，"
+                                f"请人工核对后执行 agile.py drift --mark {repo_id} <sha>"
+                            )
+                            continue
+                        target = (entry.get("branch") or "").strip() or "HEAD"
+                        try:
+                            rev = run_git(repo_path, ["rev-parse", target])
+                        except (OSError, subprocess.SubprocessError) as exc:
+                            print(
+                                f"  {repo_id}: 读取 {target} 提交失败（{exc}），未自动推进 last_sha，"
+                                f"请人工核对后执行 agile.py drift --mark {repo_id} <sha>"
+                            )
+                            continue
+                        if rev.returncode != 0 or not rev.stdout.strip():
+                            print(
+                                f"  {repo_id}: 无法解析 {target}，未自动推进 last_sha，"
+                                f"请人工核对后执行 agile.py drift --mark {repo_id} <sha>"
+                            )
+                            continue
+                        old_sha = entry.get("last_sha") or ""
+                        new_sha = rev.stdout.strip()
+                        entry["last_sha"] = new_sha
+                        updated = True
+                        print(f"  {repo_id}: {old_sha or '（未设）'} -> {new_sha}")
+                    if updated:
+                        atomic_write_text(repos_path, json.dumps(repos_payload, ensure_ascii=False, indent=2) + "\n")
+    return 0
+
+
 COMMANDS = {
     "stats": cli_stats,
     "review": cli_review,
@@ -1856,12 +2962,6 @@ COMMANDS = {
 
 
 def log_hook_error() -> None:
-    """把当前异常追加到临时日志。只在 AGILE_DEBUG 非空时动手。
-
-    靠环境变量开关而不是配置文件：排查是一次性的，不需要一份要维护的设置。
-    写日志本身再出错也吞掉——这条路径上任何非零退出都会破坏 hooks.json 的
-    `python || python3` 兜底。
-    """
     if not os.environ.get("AGILE_DEBUG"):
         return
     try:
@@ -1888,8 +2988,12 @@ def main(argv: list[str]) -> int:
     if command == "hook-prompt":
         hook_prompt()
         return 0
-    if command == "work":
-        return delivery.cli(argv[2:], scan_sprints, validate)
+    if command == "adr-active":
+        return cli_adr_active(argv[2:])
+    if command == "drift":
+        return cli_drift(argv[2:])
+    if command == "close":
+        return cli_close(argv[2:])
     handler = COMMANDS.get(command)
     if handler is None:
         print(USAGE)
@@ -1901,15 +3005,9 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "help"
     if mode.startswith("hook-"):
-        # fail-open：门禁脚本自己出错时沉默退出，不能让每次编辑都弹一条错误。
-        # hook 的有意退出码只有 0（问题清单走 stdout JSON），所以任何异常——
-        # 包括 SystemExit——都吞掉换 0：hooks.json 的 `python || python3` 兜底
-        # 因此只在解释器缺失（127/9009）时才轮到第二个，不会重跑脚本或掩盖信号。
         try:
             main(sys.argv)
         except BaseException:
-            # 静默是设计（见模块 docstring），但完全不可观测会让这类故障查不动：
-            # AGILE_DEBUG 非空时把 traceback 落到临时日志，平时仍然一声不响。
             log_hook_error()
         sys.exit(0)
     sys.exit(main(sys.argv))
