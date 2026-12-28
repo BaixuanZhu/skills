@@ -58,7 +58,7 @@ npx skills add BaixuanZhu/skills
 | **sa-token-dev** | `sa-token-dev` | Sa-Token 权限认证框架开发助手 | 登录鉴权、权限角色、SSO、JWT、会话管理 |
 | **mybatis-plus-dev** | `mybatis-plus-dev` | MyBatis-Plus ORM 增强框架开发助手 + 项目播种机制 | CRUD、分页查询、Mapper/Service 层、事务、逻辑删除 |
 | **rabbitmq-dev** | `mq-reliability` | MQ 可靠性契约：五个入口问题定下可靠性级别、幂等策略、重试与死信、顺序保障、积压预案；避开测试全绿但线上丢消息 / 重复执行 / 积压的假绿陷阱（不含安装运维与其他 MQ API） | 接入 RabbitMQ / Spring AMQP、排查消息丢失或重复消费、设计死信与积压预案 |
-| **agile** | `using-agile`<br>`agile-strategic`<br>`agile-backlog`<br>`agile-sprint` | 敏捷开发套件（4 技能合一，只管 What / Why / Boundary，代码实现与单仓工程校验委派 Trellis / Harness Plan Mode）：入口路由 → 战略层（`VISION.md` 含项目画像 / `ARCHITECTURE.md` C4 与薄硬不变量 / `ADR.md` 与只读派生 `ADR-ACTIVE.md` / 可选 `UI_GLOSSARY.md`）→ 产品待办（`backlog.json` 唯一文件、`T-/F-/C-/B-` 四类、`S`/`M`/`L` 体量、五态状态、Bug 分流闸门、风险/发布/决策独立台账）→ Sprint 规划（单仓 `.done.json`；多仓 `repos.json` + 四块自包含任务卡 + 超精简回执 + 只读 `drift` 漂移巡检 + `close` 关轮汇总）。**附带三个 hook**：会话开始注入状态；每轮按七阶段注入下一步与关键铁律（无 `agile-docs/` 时仅规划类提问提示一次）；写 `backlog.json` / `repos.json` / `*.receipt.json` / `*.done.json` 与台账后校验结构、跨文件引用与基线新鲜度（`hooks/`、`scripts/` 为插件级资产，内置 `adr-active` / `drift` / `close`） | 从零做项目规划、多仓迭代协同、写架构决策记录、待办与发版管理（纯代码 bug 默认直走执行工具） |
+| **agile** | `using-agile`<br>`agile-strategic`<br>`agile-backlog`<br>`agile-sprint` | 敏捷开发套件（4 技能合一，只管 What / Why / Boundary，代码实现与单仓工程校验委派 Trellis / Harness Plan Mode）：入口路由 → 战略层（`VISION.md` 含项目画像 / `ARCHITECTURE.md` C4 与薄硬不变量 / `ADR.md` 与只读派生 `ADR-ACTIVE.md` / 可选 `UI_GLOSSARY.md`）→ 产品待办（`backlog.json` 唯一文件、`T-/F-/C-/B-` 四类、`S`/`M`/`L` 体量、五态状态、Bug 分流闸门、风险/发布/决策独立台账）→ Sprint 规划（单仓 `.done.json`；多仓 `repos.json` + 四块自包含任务卡 + 超精简回执 + 只读 `drift` 漂移巡检 + `close` 关轮汇总）。**Sprint 状态/清单/多仓承接以 JSON manifest 为唯一真源（`.md` 为只读视图），状态枚举英文规范值（兼容中文旧值读取）；附带四个 hook（会话/每轮注入、写入后校验、PreToolUse 拦截 Bash 直写）与受控子命令 `sprint-render` / `sprint-set-status` / `backlog-patch` / `adr-active` / `drift` / `close`**（支持 Claude Code / ZCode / Codex，并内置 OpenCode V2 入口 `opencode/index.mjs`；`hooks/`、`scripts/`、`opencode/`、`package.json` 为插件级单副本资产） | 从零做项目规划、多仓迭代协同、写架构决策记录、待办与发版管理（纯代码 bug 默认直走执行工具） |
 
 ### 分层建议
 
@@ -68,7 +68,7 @@ npx skills add BaixuanZhu/skills
 
 ## 维护
 
-技能内容在 `skills/<name>/` 直接编辑；`plugins/<name>/` 是为 Claude Code / ZCode / Codex 插件规范准备的镜像（`.claude-plugin/plugin.json` + `.codex-plugin/plugin.json` + `skills/<name>/`），连同两份 `marketplace.json`（`.claude-plugin/` 与 `.agents/plugins/`）由 pre-commit hook（`scripts/sync-plugins.mjs`）自动同步，push 时 GitHub Actions 兜底校验。**改技能只改 `skills/`**（例外：插件级 `hooks/` 与 `scripts/` 直接改 `plugins/`）。
+技能内容在 `skills/<name>/` 直接编辑；`plugins/<name>/` 是为 Claude Code / ZCode / Codex 插件规范准备的镜像（`.claude-plugin/plugin.json` + `.codex-plugin/plugin.json` + `skills/<name>/`，`plugins/agile/` 另有 OpenCode V2 入口 `opencode/index.mjs` 与 `package.json`），连同两份 `marketplace.json`（`.claude-plugin/` 与 `.agents/plugins/`）由 pre-commit hook（`scripts/sync-plugins.mjs`）自动同步，push 时 GitHub Actions 兜底校验。**改技能只改 `skills/`**（例外：插件级 `hooks/`、`scripts/`、`opencode/` 与 `package.json` 直接改 `plugins/`）。
 
 ## 测试与评估
 

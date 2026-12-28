@@ -7,23 +7,24 @@
 两个内容目录是核心，其余是配套：
 
 - `skills/<name>/` —— **技能内容唯一编辑源**（npx skills / SkillHub / ZCode-npx 扫描这里）。每个含 `SKILL.md`（YAML frontmatter：`name`/`description`/`version`/`slug`/`displayName`，敏捷族另有 `dependencies`）+ `references/`（编号 `NN-topic.md`，1~14 个）+ 个别有 `assets/`（如 `java-contract` 含契约模板）。sync hook 自动同步整个 `assets/` 子树到 `plugins/`。
-- `plugins/<name>/` —— **skills/ 的镜像**（Claude Code / ZCode / Codex 插件规范要求 manifest + `skills/<name>/` 嵌套，故与扁平的 `skills/` 分开存放）。每个含 `.claude-plugin/plugin.json`（Claude Code / ZCode 读）+ `.codex-plugin/plugin.json`（Codex 读）。支持「多 skill 合并入 1 个 plugin」（现有 `agile` 一个 group，见下文「group 映射」）。**除 `hooks/`、`scripts/` 外不要手改这里**——pre-commit hook 从 `skills/` 自动同步。
+- `plugins/<name>/` —— **skills/ 的镜像**（Claude Code / ZCode / Codex 插件规范要求 manifest + `skills/<name>/` 嵌套，故与扁平的 `skills/` 分开存放）。每个含 `.claude-plugin/plugin.json`（Claude Code / ZCode 读）+ `.codex-plugin/plugin.json`（Codex 读）。支持「多 skill 合并入 1 个 plugin」（现有 `agile` 一个 group，见下文「group 映射」）。**除 `hooks/`、`scripts/`、`opencode/` 与 `package.json`（OpenCode V2 入口，仅 `plugins/agile`）外不要手改这里**——pre-commit hook 从 `skills/` 自动同步。
 - `.claude-plugin/marketplace.json` —— Claude Code / ZCode 插件市场清单，`plugins[]` 每条 `source` 指 `./plugins/<name>`。
 - `.agents/plugins/marketplace.json` —— Codex 插件市场清单，`plugins[]` 每条 `source` 是对象（`{"source":"local","path":"./plugins/<name>"}` + `policy` + `category`），与 Claude 的字符串 `source` 不同。
 - `eval/<skill-name>/` —— 达尔文评估产物（`eval/` 下游于 `skills/`，技能不从 eval 导入）。
-- `tests/<name>/` —— 插件脚本与 hook 的回归测试（现仅 `tests/agile/`，改 agile.py / hooks.json / turn-brief.md 后跑全套，用法见其 README）。**仓库级资产，不随插件分发**——marketplace 的 `source` 指整个 `plugins/<name>/` 目录、安装时整目录拷贝且无忽略机制，所以测试不能放插件包里。
+- `tests/<name>/` —— 插件脚本、hook 与宿主适配层的回归测试（现仅 `tests/agile/`，改 agile.py / hooks.json / turn-brief.md / opencode/index.mjs 后跑全套，用法见其 README；`test_opencode_plugin.py` 默认跑 Node 确定性单测，设 `AGILE_TEST_OPENCODE_LIVE=1` 跑本机 OpenCode 真机端到端）。**仓库级资产，不随插件分发**——marketplace 的 `source` 指整个 `plugins/<name>/` 目录、安装时整目录拷贝且无忽略机制，所以测试不能放插件包里。
 - `PUBLISH.local.md` —— **gitignored**，线上版本/平台 ID/发布流程的唯一真相来源。
 - `.zcode/` —— 用户本地第三方技能，**gitignored，绝不提交**。
 
 ## 分发与同步
 
-### 三协议，共享 `skills/` 内容
+### 分发渠道，共享 `skills/` 内容
 
-| 协议 | 识别依据 | 用户命令 |
+| 渠道 / 协议 | 识别依据 | 用户命令 / 配置 |
 |---|---|---|
 | Claude Code / ZCode 插件 | `.claude-plugin/marketplace.json` + `plugins/<name>/` | `/plugin marketplace add BaixuanZhu/skills` → `/plugin install <name>` |
 | Codex 插件 | `.agents/plugins/marketplace.json` + `plugins/<name>/`（兼容读 `.claude-plugin/marketplace.json`） | `codex plugin marketplace add BaixuanZhu/skills` |
 | npx skills（Vercel CLI，41+ agent 通用） | `skills/<name>/SKILL.md`（自动扫描） | `npx skills add BaixuanZhu/skills` |
+| OpenCode V2 插件（仅 `agile`） | `plugins/agile/package.json`（`exports`）+ `plugins/agile/opencode/index.mjs` + `skills/` | 在 `opencode.json` 的 `"plugins"` 数组里写 `plugins/agile` 绝对路径（本地目录已实测；`opencode plugin add` 只收 npm/git 包说明符，不收本地路径） |
 
 ### plugins/ 是 skills/ 的镜像 —— hook 自动同步
 
@@ -36,7 +37,8 @@
 - **group 映射**（`scripts/plugin-map.json`）：声明多个 skill 合并到 1 个 plugin。现有 1 个 group：`agile`（using-agile / agile-strategic / agile-backlog / agile-sprint）。sync hook 据此把组内各 skill 同步到 `plugins/<group>/skills/<skill名>/`；group 插件版本取组内 skill 版本的 max（`"version": "max"`），**组内容有变化但 max 未超过当前插件版本时（低版本成员更新），hook 自动 bump patch**——否则插件市场版本号不动、已装用户收不到更新提示。不在 group 里的 skill 走默认 1:1（`plugins/<name>/skills/<name>/`）。
 - **aliases 映射**：单技能但插件名与技能名不同时（如 `java-contract` → `java-standard`），在 `plugin-map.json` 的 `aliases` 登记。仍走 1:1 版本逻辑、**不 bump patch**（与 `groups` 语义不同：aliases 只是换插件名，groups 是内容合并）。**插件名与技能名不得共用同一实词**，否则菜单显示成 `/x:x`。
 - **marketplace.json 的 `description`/`category`/`keywords`/`source` 独立维护**（hook 不动）——因为 SKILL.md 的 `description` 是长触发器文本，与 marketplace 的一句话简述不是同一内容。
-- **例外：插件级 `hooks/` 与 `scripts/` 不镜像、不清理**（现有 `plugins/mybatis-plus-dev/` 的 PostToolUse 症状提示、`plugins/agile/` 的三个门禁）。sync 只镜像 `plugins/<name>/skills/<skill>/` 子树，`rmSync` 范围也限于该路径，所以这两个目录**既不会被误删，也不会被同步**——改它们要直接改 `plugins/` 侧，那是仓库里唯一的单副本资产。钩子配置用 exec form（参数不拼接 shell 字符串），`${CLAUDE_PLUGIN_ROOT}` 由平台注入。**插件运行期脚本统一用 Python 标准库**，入口固定为 `"command": "sh"` + `"args": ["${CLAUDE_PLUGIN_ROOT}/scripts/run-python.sh", "x.py"]`；启动器依次探测 `python` / `python3` / `py` 并 `exec`，不要直连 `python`（它在 macOS/部分 Linux 上不存在）。**exec 才能把 exit 2 原样传出**——`cmd || cmd2` 这种写法会把 exit 2 变成 cmd2 的退出码，门禁语义当场失效。解释器缺失时，提示型 hook 静默退出，门禁型 hook 不得借此伪装成校验通过。
+- **例外：插件级 `hooks/`、`scripts/` 以及 `opencode/` 与 `package.json` 不镜像、不清理**（现有 `plugins/mybatis-plus-dev/` 的 PostToolUse 症状提示、`plugins/agile/` 的门禁与 OpenCode 适配层）。sync 只镜像 `plugins/<name>/skills/<skill>/` 子树，`rmSync` 范围也限于该路径，所以这些路径**既不会被误删，也不会被同步**——改它们要直接改 `plugins/` 侧，那是仓库里唯一的单副本资产。其中 `plugins/agile/package.json` 的 `version` 不受 sync 自动维护，改版本时手动与 `plugin.json` 对齐。**OpenCode V2 适配要点**（已在 v2.6.7 实测）：`export default { id, async setup(ctx) }` 纯对象即可加载、无需 `@opencode/plugin` 依赖；工具名为小写 `shell` / `write` / `edit`，入参路径字段为 `path`；`execute.before` 里 `throw new Error(reason)` 拦截；写后反馈追加到 `event.result.content`；技能用 `ctx.skill.transform` 注册；`setup` 内任何未捕获异常会导致整个插件拒绝加载，故各钩子/技能注册必须各自 try/catch、仅 `agile.py` 明确 block 才抛错。
+- **钩子配置与启动器（按插件区分，勿一刀切改 agile）**：一般插件优先 exec form（`"command": "sh"` + `"args": ["${CLAUDE_PLUGIN_ROOT}/scripts/run-python.sh", "x.py"]`，参数不拼接 shell 字符串，`${CLAUDE_PLUGIN_ROOT}` 由平台注入）。**例外：`plugins/agile/hooks/hooks.json` 保持 `command` 命令串形态**（ZCode 兼容要求，`test_launchers.py` 与 `suite.sh` 有专门断言），回退链为 `python → py -3 → python3`（跳过 Windows 商店 stub），`run-python.sh` 用 `-c pass` 预检防 `exec` 命中 stub；不要把 agile 改成 `args` exec form。**插件运行期脚本统一用 Python 标准库**；提示型 hook 异常 fail-open 退出码恒 0，阻断信号用 stdout `{"decision":"block","reason":...}`，门禁型 hook 不得在解释器缺失时伪装校验通过。
 - **钩子挂点按作用域选，不按方便选**：要求「任何来源的提交都生效」的门禁 → 装到项目自己的 git pre-commit（`core.hooksPath` 或往已有 hook 追加一行），模板放插件 `assets/`、由技能引导初始化一次；只关心 AI 行为的提示 → Claude Code 的 PreToolUse / PostToolUse。**PreToolUse 看不见 IDE、终端、`gh` 发起的提交**，用它做质量门禁等于只拦一半。
 - **门禁不写解析脚本**：阈值、打印明细、是否失败都先用构建工具的现成参数（maven-pmd-plugin 的 `failurePriority` / `printFailingErrors` / `failOnViolation`），退出码原样交给 git。脚本一旦开始解析构建报告，就是第二份实现，跟着上游格式变而腐坏。
 - **症状索引钩子（PostToolUse）只在前述条件同时成立时才做**：① 报错文案里**不含**排查方向，必须靠领域知识补（如 `BindingException` 不说「接口与 XML 的 id 要同名同参」）；② 匹配的 token 是**框架/数据库给的英文异常名**，不随 locale 变化。反例：javac 诊断是本地化的（中文 `找不到符号` / 英文 `cannot find symbol`），且 `records are not supported in -source 11` 这类已直接说明原因——这类写进技能文档的判据表，比随插件分发一个要维护两套 token 的脚本更稳。
