@@ -82,7 +82,8 @@ class AgileV71ControlsTests(unittest.TestCase):
         for repo, covered in brief_rows:
             lines.append(f"| {repo} | {covered} | — | `agile-docs/sprints/receipts/{SEQ}/{repo}.receipt.json` |")
         lines.append("")
-        (sprints / f"{STEM}.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        with open(str(sprints / f"{STEM}.md"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(lines))
         return root
 
     def write_receipt(self, root, unit, repo, items, result="completed"):
