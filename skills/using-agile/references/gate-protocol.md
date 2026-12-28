@@ -47,7 +47,7 @@
 | # | 异常场景 | 处理动作 |
 |---|----------|----------|
 | ① | 无 `agile-docs/` 却请求开 Sprint / 写故事 | 由 `using-agile` 过初始化门槛建目录骨架，再继续 |
-| ② | Backlog 为空（`backlog.json` 不存在或无「待开发」条目）却要开 Sprint | 先引导创建至少 1 个条目，不创建空 Sprint |
+| ② | Backlog 为空（`backlog.json` 不存在或无 `todo`「待开发」条目）却要开 Sprint | 先引导创建至少 1 个条目，不创建空 Sprint |
 | ③ | 请求多 Sprint 并行 | 同一产品保持一个活跃 Sprint；多仓并行或先后交付用同轮多仓分发与回执（`workflow.md §三`），不拆成两个产品中枢 |
 | ④ | Sprint 进行中大量加新需求 | 先比对 `backlog.json` 是否已被既有条目覆盖——覆盖则在该条 `detail` 补记来源（并同步 `refs[]`），未覆盖才新增进池等下轮；仅用户正式中止重规划方可变动当前 Sprint |
 | ⑤ | `L` 级条目过大（单个 Sprint 难以合理消化） | 先拆为多个 `S` / `M` 条目再纳入 Sprint（不使用整数点数估算） |

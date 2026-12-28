@@ -11,7 +11,7 @@
     {
       "id": "R-001",
       "title": "第三方地图配额不足导致打卡失败",
-      "status": "活跃",
+      "status": "active",
       "impact": "核心流程不可用",
       "response": "提前申请配额，超限降级缓存",
       "hit_ref": "T-014",
@@ -26,19 +26,19 @@
 |------|------|------|
 | id | ✅ | R-NNN，零填充 3 位，全局唯一 |
 | title | ✅ | 一句话风险描述 |
-| status | ✅ | 活跃 / 已发生 / 已解除 / 已接受 |
+| status | ✅ | 英文规范值：`active` / `occurred` / `resolved` / `accepted`（中文旧值 活跃/已发生/已解除/已接受 仅读取兼容） |
 | impact | ✅ | 一句话后果（语义描述，不打分） |
 | response | — | 应对措施一句话 |
-| hit_ref | — | 已发生时转出的条目 ID（T-/F-/C-/B-）；status=已发生 后必填 |
+| hit_ref | — | 已发生时转出的条目 ID（T-/F-/C-/B-）；status=occurred 后必填 |
 | basis | — | 来源标注（用户给出 / agent 推断） |
 | created_at | ✅ | 登记日期，ISO `YYYY-MM-DD` |
 
 ## 二、生命周期
 
 ```
-识别 → 活跃 ──→ 已发生（转条目 + hit_ref）
-        ├────→ 已解除（应对成功或风险消失）
-        └────→ 已接受（不应对，影响可承受）
+识别 → active（活跃）──→ occurred（已发生，转条目 + hit_ref）
+              ├────→ resolved（已解除，应对成功或风险消失）
+              └────→ accepted（已接受，不应对，影响可承受）
 ```
 
 - **无概率矩阵、无 severity、无自动升级**——排序交给 Sprint 规划时人工看 impact 语义 + 用户裁决

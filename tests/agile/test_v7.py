@@ -192,7 +192,7 @@ class AgileV7Tests(unittest.TestCase):
         self.assertIn("含已废弃字段 points", res.stdout)
         self.assertIn("含已废弃字段 repo", res.stdout)
         self.assertIn("refs 应为字符串数组", res.stdout)
-        self.assertIn("状态「待办」不在 待开发/阻塞中/已后置/已完成/已撤回", res.stdout)
+        self.assertIn("状态「待办」不在 todo/blocked/deferred/completed/withdrawn", res.stdout)
         self.assertIn("T-002 已完成条目 detail 为空", res.stdout)
         self.assertIn("T-003 已完成条目 detail 为空", res.stdout)
 

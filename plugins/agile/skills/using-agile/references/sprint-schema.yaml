@@ -8,7 +8,10 @@ sprint_file:
   naming: "sprint-{序号:03d}-{日期}.md"
   location: "sprints/"
   archive: "sprints/archive/"
-  # 关闭且闭环完成后，Sprint .md + .done.processed.json + sprints/receipts/{序号:03d}/ + sprints/handoffs/（如有）一并移入 sprints/archive/
+  # 机器真源说明（v7.2+）：由 sprint-render 创建的 Sprint 必有同名 `<stem>.json` manifest；
+  # check / close / 阶段检测 / 跨仓承接核对只读 manifest（JSON），不再解析 .md 的头部状态、清单或简表。
+  # .md 只是由 manifest 渲染出的只读视图（手改不影响机器判断，PostToolUse 会提醒重新渲染）。
+  # 关闭且闭环完成后，Sprint manifest(.json) + .md + .done.processed.json + sprints/receipts/{序号:03d}/ + sprints/handoffs/（如有）一并移入 sprints/archive/
   # （回执落在 sprints/archive/receipts/{序号:03d}/，交接文档落在 sprints/archive/handoffs/）。sprints/ 只留未闭环文件；状态检测与每轮扫描不进 archive/。
   sections:
     - header: 文件头信息（状态/周期/目标/体量）
@@ -33,7 +36,26 @@ sprint_file:
     key: "状态"
     values: ["planned", "closed"]
     aliases: ["规划完成", "已关闭"]
-    on_unknown: "缺状态行或不在枚举（planned/closed/规划完成/已关闭）内：按「进行中」保守处理（不误判为已关闭），状态行显示「状态未识别」、agile.py check 报出文件名与实际取值"
+    on_unknown: "有 manifest 时机器只看 manifest.status（不读 .md 状态行）；仅无 manifest 的存量 .md 缺状态行或不在枚举内时按「进行中」保守处理、check 报错"
+
+# Sprint JSON manifest：机器校验、状态流转与跨仓承接的唯一真源（v7.2+，由 sprint-render / sprint-set-status 写入）
+manifest:
+  filename: "sprint-{序号:03d}-{日期}.json（与同名 .md 同目录）"
+  schema_version: 1
+  source_rule: "有同名 manifest 时，check / close / detect_stage / hook 上下文只读 manifest，绝不退回解析 .md 兜底（manifest 损坏则 check 报错、状态保守按未关闭）"
+  fields:
+    schema: "固定 1"
+    stem: "必须与文件主名一致（sprint-NNN-YYYYMMDD）"
+    status: "英文规范值 planned / closed（兼容读入规划完成/已关闭并归一为英文）"
+    items: "数组：{id, size, title}，任务清单与尺码对账的唯一来源"
+    assignments: "数组：{repo, items, dep, receipt}，多仓承接关系与回执路径的唯一来源"
+    blocks: "对象：{单元名: 卡正文 Markdown}；prompts/<stem>-<unit>.md 与其逐字一致，改 MD 无法破坏一致性"
+    is_multi / theme / period / goal / execution_result: "渲染 .md 视图所需的元信息"
+    md_sha256: "渲染产物 SHA-256 摘要"
+  write_commands:
+    render: "agile.py sprint-render --input <spec.json> [--root 中枢根]（--input 或 stdin 传 JSON；落盘同时写 .json manifest + .md 视图 + prompts；overwrite:true 未显式传 status 时继承原 manifest.status）"
+    set_status: "agile.py sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]（改状态唯一推荐入口，自动同步重渲染 .md）"
+  protection: "PreToolUse(Bash) 拦截脚本/重定向直写 manifest；PostToolUse(Write|Edit) 拦截不合规 manifest 内容"
 
 # 执行结果回传：单仓由执行 Agent 写入；多仓关轮时由中枢 agile.py close 汇总生成
 # using-agile 检测到 .done.json → 默认执行回填闭环（关闭 + 同步 + 反馈处理 + 归档）
@@ -57,7 +79,7 @@ done_file:
   mandatory: true
   timing: "单仓执行完毕后生成；多仓在用户要求关轮时由 agile.py close 生成（单仓回执不能替代）"
   legacy_migration: "旧 .done.yaml / .done.processed.yaml（含 archive/）由 agent 一次性转写为等价 .done.json / .done.processed.json（completed / moved_next / feedback 三键，feedback 条目含 item/type/note），转写后删旧文件。脚本不再解析 YAML，也不提供 migrate 子命令。"
-  lifecycle: "写入（单仓执行者或 agile.py close）→ agile.py check → agile-sprint DoD 核对与关闭（含 feedback）→ agile-backlog 同步到 backlog.json + 反馈处理 → 改后缀 .done.processed.json 留痕 → Sprint .md + .done.processed.json + sprints/receipts/{序号:03d}/ + sprints/handoffs/（如有）一并移入 sprints/archive/（回执落 sprints/archive/receipts/{序号:03d}/，交接文档落 sprints/archive/handoffs/）"
+  lifecycle: "写入（单仓执行者或 agile.py close）→ agile.py check → agile-sprint DoD 核对与关闭（sprint-set-status 改 manifest.status=closed）→ agile-backlog 同步到 backlog.json + 反馈处理 → 改后缀 .done.processed.json 留痕 → Sprint 同名 .json manifest + .md + .done.processed.json + sprints/receipts/{序号:03d}/ + sprints/handoffs/（如有）一并移入 sprints/archive/（回执落 sprints/archive/receipts/{序号:03d}/，交接文档落 sprints/archive/handoffs/）"
 
 # 可选：多仓登记表（缺失或仅登记 1 仓均走单仓交付，登记 1 仓仍可用 drift）
 repos_file:
@@ -117,7 +139,7 @@ receipt_file:
   fallback: "执行者无权直写中枢目录时，在回复末尾输出完整 JSON 代码块，由人落盘至 {中枢根目录}/sprints/receipts/{序号}/{unit}.receipt.json（禁止落盘到执行代码仓）"
   contract_changed_rule: "contract_changed 仅触发下游仓库核对提醒，不自动作废无关单元已提交的回执"
   design_refs_note: "设计基线默认引用 agile-docs/VISION.md、ARCHITECTURE.md、ADR.md；若项目有已有需求文档（PRD / 轻量功能说明），单独按路径引用，不在中枢复制第二份"
-  close_rule: "agile.py close 汇总多仓回执生成标准 .done.json；存在「多仓分发与回执」简表时，跨仓共同承接条目（应承接仓 ≥ 2）须所有应承接仓库的回执 items 均覆盖该 ID，否则拒绝 close 并报出缺哪几仓（已列 ID 但 result 为 partial/blocked 走正常顺延，单仓条目缺回执仍自动顺延；显式传 --move <ID> 顺延可豁免该条目覆盖要求）；仅当某仓全部单元均为 completed 且无 contract_changed 时，才推进该仓在 repos.json 的 last_sha"
+  close_rule: "agile.py close 汇总多仓回执生成标准 .done.json；有 manifest 时按 manifest.assignments、无 manifest 的存量 Sprint 按「多仓分发与回执」简表核对：跨仓共同承接条目（应承接仓 ≥ 2）须所有应承接仓库的回执 items 均覆盖该 ID，否则拒绝 close 并报出缺哪几仓（已列 ID 但 result 为 partial/blocked 走正常顺延，单仓条目缺回执仍自动顺延；显式传 --move <ID> 顺延可豁免该条目覆盖要求）；仅当某仓全部单元均为 completed 且无 contract_changed 时，才推进该仓在 repos.json 的 last_sha"
 
 # 只读漂移巡检（替代「不读取外部仓库」旧限制，仅限白名单只读 git）
 drift_check:

@@ -11,7 +11,7 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 
 ### 受控生成（推荐入口，避免符号转义与逐字一致问题）
 
-用 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 Sprint `.md` 与各卡独立 prompt（`sprints/handoffs/prompts/sprint-{序号}-{unit}.md`，与 Sprint 内对应卡正文**逐字相等、末尾恰好一个换行**）。不要把大段含反引号/`{花括号}` 的 Markdown 经 Bash 命令行或 Python f-string 拼接——Bash 直写受保护文件会被插件 PreToolUse 钩子拦截。
+用 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 Sprint manifest（同名 `.json`，**机器真源**）、Sprint `.md`（由 manifest 渲染的**人读视图**）与各卡独立 prompt（`sprints/handoffs/prompts/sprint-{序号}-{unit}.md`，与 manifest `blocks[unit]` **逐字相等、末尾恰好一个换行**）。不要把大段含反引号/`{花括号}` 的 Markdown 经 Bash 命令行或 Python f-string 拼接——Bash 直写受保护的 manifest / `.md` / `backlog.json` 会被插件 PreToolUse 钩子拦截；后续改状态只跑 `agile.py sprint-set-status <序号或主名> <planned|closed>`，不要 Edit 手改 `.md`。
 
 `spec.json` 关键字段：`seq`（序号）、`date`（`YYYYMMDD`）、`theme`（主题）、`goal`、`period`、`status`（默认 `planned`，兼容中文输入）、`overwrite`（默认 `false`，同名不覆盖）、`cards[]`（每项 `unit`、`items` 条目 ID 数组、`goal`、`acceptance`、`non_goals`、`contract`；`brief_rows` 可选，不传则自动按卡汇总多仓简表）。清单行 `- <ID> 标题 (<size>)` 由脚本从 `backlog.json` 自动拼装。状态词支持英文 `planned`/`closed` 与兼容中文 `规划完成`/`已关闭`（读取双兼容；模板下方中文示例同属合法值）。卡正文任何行禁止以 `- <条目ID>` 起行（会被解析器误当清单，生成器直接报错拒绝）。
 
@@ -21,11 +21,11 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 # Sprint: {主题中文描述}
 
 - 文件名: sprint-{序号:03d}-{日期}
-- 状态: 规划完成
+- 状态: planned
 - 周期: {YYYY-MM-DD} ~ {YYYY-MM-DD}
 - 目标: {一句 Sprint 目标}
 - 规模: 共 {X} 条（S={a} / M={b} / L={c}）
-- 来源: agile-docs/backlog.json（status == "待开发" 且 confirmed == true，按 priority 排序）
+- 来源: agile-docs/backlog.json（status == "todo" 且 confirmed == true，按 priority 排序）
 - 消费方: {单仓：本文件 + 四块任务卡；多仓：分发简表 + 按仓四块任务卡}
 - 执行结果: 待回填（单仓写 .done.json；多仓由 agile.py close 汇总回执生成）
 
@@ -89,8 +89,7 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 - [ ] 已跑 `agile.py check [中枢根]` 且无阻断错误
 - [ ] `agile-docs/DOD.md` 纯产品/发布级门禁全部通过
 - [ ] 统计快照已重算（`agile.py stats` 输出附在「变更记录」段，含条目数与 `S`/`M`/`L`）
-- [ ] `- 执行结果:` 行的值已改写为 `.done.json` 路径或 `"人工确认"`（不新增行、不并入状态值）
-- [ ] `- 状态:` 的值已改为 `closed`（兼容旧值 `已关闭`；只写状态词，备注另附）
+- [ ] 已运行 `sprint-set-status` 将 manifest `status` 改为 `closed` 并写入执行结果来源（不手改 `.md`）
 
 ## 条目状态建议（环节 B DoD 关闭时追加，规划时不写）
 

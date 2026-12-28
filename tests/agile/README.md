@@ -17,6 +17,8 @@ v7.0.0 回归：`python -B tests/agile/test_v7.py`（13 个用例），覆盖 `C
 
 v7.1.0 回归：`python -B tests/agile/test_v71_controls.py`（9 个用例，跨平台标准库），覆盖多仓 close 跨仓承接完整性（漏列/缺回执拒绝、`--move` 豁免、`partial` 正常顺延、无简表兼容）、Sprint 状态双兼容（`planned`/`closed` 与中文旧值）、`parse_sprint_items` 任务清单分节隔离、`sprint-render`（复杂符号保留、prompt 与卡正文逐字一致、禁 `- <ID>` 行首、防覆盖）、`backlog-patch`（refs 不指 superseded、detail 代码标识符与 ID 回显拦截、decisions 替代链不误伤）、`hook-pre-bash` 拦截/放行矩阵与 fail-open、hooks.json `PreToolUse` 命令串端到端。
 
+v7.2.0 回归：`python -B tests/agile/test_v72_manifest.py`（7 个用例，跨平台标准库），覆盖 Sprint JSON manifest 真源（`sprint-render` 同源产出 manifest/MD/prompt，篡改或删除 `.md` 不影响状态/任务清单/check/阶段判断与 close 跨仓承接核对，prompt 与 `manifest.blocks` 逐字一致）、`sprint-set-status` 受控改状态并重建视图（含中文别名归一与 overwrite 状态继承）、manifest 受 PreToolUse/PostToolUse 保护且损坏时绝不退回解析 MD 兜底、状态枚举英文规范值（`todo`/`blocked`/`deferred`/`completed`/`withdrawn` 及 risks/releases 英文枚举，中文旧值读取兼容、`backlog-patch` 落盘自动迁移英文）、归档同步移走 manifest 后退出活跃扫描。
+
 解释器矩阵：`python -B tests/agile/test_launchers.py`，Linux 上隔离 PATH，只放指定的 python/python3 启动器，直接执行 hooks.json 命令串；验证单名称、双名称、都缺失、启动失败回退、业务校验不重复运行。Windows 本地跳过此矩阵，cmd 宿主兼容由 suite.sh 覆盖。hooks.json 命令串解释器回退顺序为 `python → py -3 → python3`（兼容 Windows 商店占位 stub 返回 9009 后继续回退），`run-python.sh` 对每个候选先跑 `-c pass` 预检避免 exec 命中 stub。
 
 GitHub Actions 的 agile-regression 在 Ubuntu 24.04 / Python 3.9、3.12 运行上述全部回归，设置 `PYTHONIOENCODING=utf-8`、`PYTHONDONTWRITEBYTECODE=1` 与 `AGILE_REQUIRE_SYMLINK=1`。工作流监听 main、`ci/agile-*` 测试分支与相关 PR。

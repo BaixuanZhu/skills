@@ -18,10 +18,10 @@
 | `conflict` | `agile-docs/STRATEGY_CONFLICT.md` 存在 | `using-agile §5` |
 | `backfill` | `sprints/*.done.json` 存在 | `using-agile §3` → `agile-sprint §3 环节 B/C` → `agile-backlog §3 阶段 4` |
 | `active` | 有状态非「已关闭」的 Sprint | `agile-sprint §5`（多仓分发与回执见 `workflow.md §三`）/ `agile-sprint §3 环节 B` / `gate-protocol.md §三 ④` |
-| `sprint` | `backlog.json` 有「待开发」活条目、无进行中 Sprint | `agile-sprint §2` |
+| `sprint` | `backlog.json` 有 `todo`（待开发）活条目、无进行中 Sprint | `agile-sprint §2` |
 | `init` | 无 `VISION.md` | `agile-strategic §2` |
 | `architecture` | 有 `VISION.md`，缺 `ARCHITECTURE.md` 或 `ADR.md` | `agile-strategic §3` |
-| `backlog` | 战略齐、`backlog.json` 不存在或没有「待开发」活条目 | `agile-backlog §2b` / `agile-backlog §3` |
+| `backlog` | 战略齐、`backlog.json` 不存在或没有 `todo`（待开发）活条目 | `agile-backlog §2b` / `agile-backlog §3` |
 
 `review` 是长期待办辅助提醒块，不是第八个路由阶段：它只附加到当前阶段之后，不改变上表任何判据或优先级。
 

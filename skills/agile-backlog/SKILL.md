@@ -5,7 +5,7 @@ displayName: 敏捷产品待办
 description: |
   当用户说"写待办""拆任务""Backlog""Product Backlog""使能项""优先级排序""排迭代""长期待办""待办复核""梳理积压""风险登记""发版""记录决策"或 using-agile 路由到此，且战略层（VISION + ARCHITECTURE/ADR）已确认时触发。
 agent_created: true
-version: 7.1.0
+version: 7.2.0
 dependencies:
   - skill: using-agile
     reason: 提供初始化骨架与路由
@@ -105,7 +105,7 @@ dependencies:
           "repos": ["api-server"],
           "size": "M",
           "priority": "Must",
-          "status": "待开发",
+          "status": "todo",
           "refs": ["ADR-001", "ADR-005"],
           "basis": "用户确认 / 依赖优先",
           "confirmed": true,
@@ -150,7 +150,7 @@ dependencies:
 
 首次产出跳过；更新已有 Backlog 时作为结构化审阅清单的一项（`using-agile/references/change-matrix.md §四`）：
 
-- 本次变更是否涉及「活跃 Sprint 已引用条目」的规模（`S`/`M`/`L`）/ 优先级 / 状态（如转 `阻塞中` / `已后置` / `已撤回`）/ 删除？
+- 本次变更是否涉及「活跃 Sprint 已引用条目」的规模（`S`/`M`/`L`）/ 优先级 / 状态（如转 `blocked` / `deferred` / `withdrawn`）/ 删除？
   - 是 → 评估本 Sprint 范围是否需换入/换出，给调整建议由用户裁决是否触发 `agile-sprint` 重规划。
   - 否 → 审阅清单记「下游无影响」。
 - 增删条目 → 检查活跃 Sprint 任务清单是否受影响。
@@ -160,20 +160,20 @@ dependencies:
 当 `using-agile` 检测到 `sprints/*.done.json`（含单执行者回传，以及多仓由 `agile.py close` 汇总生成的 `.done.json`——**走同一同步路径**）并路由到此：
 
 1. 读取 `.done.json`，同步 `backlog.json`：
-   - `completed` → `已完成`（**严禁将 `detail` 清空为 `[]`**，至少保留一条最终总结或交接行，遵循「可注记、不可改写」）
-   - `moved_next` → `待开发`
+   - `completed` → `status: "completed"`（**严禁将 `detail` 清空为 `[]`**，至少保留一条最终总结或交接行，遵循「可注记、不可改写」）
+   - `moved_next` → `status: "todo"`（待开发）
    - `priority` 均保持原值，禁止为"保回顶部"调高；两组条目均在 `planned_sprints` 追加本 Sprint 序号
 2. **处理 feedback**（执行中 `issue` / `decision` 可随时回本技能，已处理不重复建条目）：
    - `reason` → 已由 `agile-sprint` 在关闭环节展示，此处无需处理
    - `issue` → **按实际性质分类**（`B-`/`C-`/`F-`/`T-`）；缺陷类先过 Bug 分流闸门（`references/backlog-rules.md §一`），优先序按正常 MoSCoW / 依赖排定，经用户确认后新增进 `backlog.json`（标注来源）
    - `decision` → 停下请用户裁决，写入 `decisions.json`（字段见 `references/decision-rules.md`）；`outcome` 为 `做` / `替代` 且需交付时再建条目
 3. 将 `.done.json` 重命名为 `.done.processed.json`（**必须排在第 1 步同步之后**，避免假闭环）。
-4. **归档**：把 `.done.processed.json` 与对应 Sprint `.md` 移入 `sprints/archive/`；**若存在 `sprints/receipts/{序号:03d}/`，一并移入 `sprints/archive/receipts/{序号:03d}/`；若存在 `sprints/handoffs/` 对应交接文档，一并移入 `sprints/archive/handoffs/`**（目录不存在则创建）。`sprints/` 只留未闭环文件。
+4. **归档**：把 `.done.processed.json`、对应 Sprint **同名 `.json` manifest（如有，必须与 `.md` 一起移走）** 与 Sprint `.md` 移入 `sprints/archive/`；**若存在 `sprints/receipts/{序号:03d}/`，一并移入 `sprints/archive/receipts/{序号:03d}/`；若存在 `sprints/handoffs/` 对应交接文档，一并移入 `sprints/archive/handoffs/`**（目录不存在则创建）。`sprints/` 只留未闭环文件。
 5. 完成后停下，报告同步结果 + 反馈处理结果。
 
 ### 长期待办复核（独立入口）
 
-1. 跑 `agile.py review` 获取完整清单；仅扫描 `status == 待开发` 且非活跃 Sprint、`created_at` 距今 ≥30 天条目（`阻塞中` / `已后置` 不触发提醒），口径见 `references/backlog-rules.md §五`。
+1. 跑 `agile.py review` 获取完整清单；仅扫描 `status == "todo"` 且非活跃 Sprint、`created_at` 距今 ≥30 天条目（`blocked` / `deferred` 不触发提醒），口径见 `references/backlog-rules.md §五`。
 2. 展示 ID / 标题 / 优先级 / 立项年龄 / 最近复核 / 从未纳入或曾纳入 Sprint，说明「年龄只是复核信号」。
 3. 用户按 ID 处置（可一批多项）：
    - **保留** → 写当天 `last_reviewed_at`，年龄仍从 `created_at` 算
@@ -214,7 +214,7 @@ dependencies:
 
 - ✅ 产出 `agile-docs/backlog.json`（唯一 Backlog 文件）；❌ 不顺手写 `VISION.md` / `ARCHITECTURE.md` / `ADR.md` / Sprint。
 - ✅ `T-/F-/C-/B-NNN` 四类平级；纯代码故障 / 配置或文档小修 / 测试断言修复 / 单组件默认属性 bug 过 Bug 分流闸门（`references/backlog-rules.md §一`）。
-- ✅ 规模用 `S`/`M`/`L`，状态用 5 态（`待开发`/`阻塞中`/`已后置`/`已完成`/`已撤回`）；`阻塞中`/`已后置` 不进可规划 `待开发` 池且不触发长期待办提醒。
+- ✅ 规模用 `S`/`M`/`L`，状态统一用英文 5 态（`todo`/`blocked`/`deferred`/`completed`/`withdrawn`，对应 待开发/阻塞中/已后置/已完成/已撤回；中文旧值仅读取兼容，写入走 `backlog-patch` 自动落英文）；`blocked`/`deferred` 不进可规划 `todo` 池且不触发长期待办提醒。
 - ✅ `repos[]` 为仓库 ID 数组（匹配 `repos.json`）；`refs[]` 为合法 ID 数组，`detail` 提及的 ID 须回显到 `refs[]`。
 - ✅ `detail` 禁写代码标识符、类/组件/文件名、SQL/DDL、代码级根因处方；已完成条目**禁清空 `detail` 为 `[]`**（至少留一条最终总结或交接行）。
 - ✅ 涉及架构决策的 `T-NNN` 须关联真实 ADR（门禁 ①，`using-agile/references/gate-protocol.md §二 ①`）。

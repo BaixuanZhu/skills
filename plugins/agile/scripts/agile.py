@@ -54,20 +54,37 @@ BRIEF_REL = "skills/using-agile/references/turn-brief.md"
 
 TYPES = ("技术", "功能", "改进", "缺陷")
 PRIORITIES = ("Must", "Should", "Could", "Won't")
-STATUSES = ("待开发", "阻塞中", "已后置", "已完成", "已撤回")
-ACTIVE_ITEM_STATUSES = ("待开发", "阻塞中", "已后置")
-TODO_STATUS = "待开发"
-BLOCKED_STATUS = "阻塞中"
-DEFERRED_STATUS = "已后置"
-COMPLETED_STATUS = "已完成"
-WITHDRAWN = "已撤回"
+# 状态枚举：统一英文规范值（写入只写英文），中文旧值仅在读取层做别名归一。
+# 与回执 result（completed/partial/blocked）、决策 status（active/superseded）保持同一英文风格。
+TODO_STATUS = "todo"
+BLOCKED_STATUS = "blocked"
+DEFERRED_STATUS = "deferred"
+COMPLETED_STATUS = "completed"
+WITHDRAWN = "withdrawn"
+STATUSES = (TODO_STATUS, BLOCKED_STATUS, DEFERRED_STATUS, COMPLETED_STATUS, WITHDRAWN)
+ACTIVE_ITEM_STATUSES = (TODO_STATUS, BLOCKED_STATUS, DEFERRED_STATUS)
+BACKLOG_STATUS_ALIASES = {
+    "待开发": TODO_STATUS,
+    "阻塞中": BLOCKED_STATUS,
+    "已后置": DEFERRED_STATUS,
+    "已完成": COMPLETED_STATUS,
+    "已撤回": WITHDRAWN,
+}
+STATUS_LABELS = {
+    TODO_STATUS: "待开发",
+    BLOCKED_STATUS: "阻塞中",
+    DEFERRED_STATUS: "已后置",
+    COMPLETED_STATUS: "已完成",
+    WITHDRAWN: "已撤回",
+}
 SIZES = ("S", "M", "L")
 # Sprint 文件头只认这两个键、状态只认这两个词（见 using-agile/sprint-schema.yaml）。
 SPRINT_META_KEYS = ("状态", "周期")
 SPRINT_STATUSES = ("规划完成", "已关闭")
 SPRINT_STATUS_EN = ("planned", "closed")
-SPRINT_STATUS_HELP = "planned/closed（兼容 规划完成/已关闭）"
+SPRINT_STATUS_HELP = "planned/closed（兼容旧值 规划完成/已关闭）"
 SPRINT_CLOSED = "已关闭"
+SPRINT_MANIFEST_SCHEMA = 1
 SPRINT_STATUS_UNKNOWN = "状态未识别"
 SPRINT_LABELS = {"closed": SPRINT_CLOSED, "planned": SPRINT_STATUSES[0], "unknown": SPRINT_STATUS_UNKNOWN}
 ID_PREFIXES = ("T-", "F-", "C-", "B-")
@@ -85,10 +102,21 @@ RELEASES_JSON = "releases.json"
 DECISIONS_JSON = "decisions.json"
 REPOS_JSON = "repos.json"
 SIDE_FILES = (RISKS_JSON, RELEASES_JSON, DECISIONS_JSON, REPOS_JSON)
-RISK_STATUSES = ("活跃", "已发生", "已解除", "已接受")
-RISK_HIT = "已发生"
-RELEASE_STATUSES = ("规划中", "已发布", "已取消")
-RELEASE_PUBLISHED = "已发布"
+RISK_STATUSES = ("active", "occurred", "resolved", "accepted")
+RISK_HIT = "occurred"
+RISK_STATUS_ALIASES = {
+    "活跃": "active",
+    "已发生": "occurred",
+    "已解除": "resolved",
+    "已接受": "accepted",
+}
+RELEASE_STATUSES = ("planned", "released", "cancelled")
+RELEASE_PUBLISHED = "released"
+RELEASE_STATUS_ALIASES = {
+    "规划中": "planned",
+    "已发布": "released",
+    "已取消": "cancelled",
+}
 RELEASE_CHECKS = ("rollback", "migration", "notice")
 DECISION_OUTCOMES = ("做", "不做", "后置", "暂停", "替代")
 DECISION_STATUSES = ("active", "superseded")
@@ -161,12 +189,50 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 # ── 数据层 ──────────────────────────────────────────────────────────────────
+def _normalize_field(obj: dict, aliases: dict[str, str]) -> None:
+    val = obj.get("status")
+    if isinstance(val, str) and val in aliases:
+        obj["status"] = aliases[val]
+
+
+def normalize_backlog_statuses(data: dict) -> None:
+    """把 backlog 条目里的中文旧状态别名原地归一为英文规范值（不改未知值，交给 validate 报错）。"""
+    for phase in data.get("phases") or []:
+        if not isinstance(phase, dict):
+            continue
+        for item in phase.get("items") or []:
+            if isinstance(item, dict):
+                _normalize_field(item, BACKLOG_STATUS_ALIASES)
+
+
+def _normalize_loaded_statuses(path: Path, data: dict) -> None:
+    """load_json 读取即归一：内存里始终是英文规范状态；磁盘原文件不被悄悄改写。"""
+    if path.name == BACKLOG_JSON:
+        normalize_backlog_statuses(data)
+    elif path.name == RISKS_JSON:
+        for row in data.get("risks") or []:
+            if isinstance(row, dict):
+                _normalize_field(row, RISK_STATUS_ALIASES)
+    elif path.name == RELEASES_JSON:
+        for row in data.get("releases") or []:
+            if isinstance(row, dict):
+                _normalize_field(row, RELEASE_STATUS_ALIASES)
+
+
+def status_label(status: object) -> str:
+    """人读提示文案里的中文状态标签；内部判断仍用英文常量。"""
+    return STATUS_LABELS.get(status, str(status or "未标"))
+
+
 def load_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    _normalize_loaded_statuses(path, data)
+    return data
 
 
 def iter_items(data: dict):
@@ -175,6 +241,7 @@ def iter_items(data: dict):
             continue
         for item in phase.get("items") or []:
             if isinstance(item, dict):
+                _normalize_field(item, BACKLOG_STATUS_ALIASES)
                 yield phase, item
 
 
@@ -230,6 +297,7 @@ def validate(data: dict, today: date | None = None) -> tuple[list[str], list[str
     errors: list[str] = []
     warnings: list[str] = []
 
+    normalize_backlog_statuses(data)
     if not isinstance(data.get("phases"), list):
         return ['缺少 phases 数组——顶层必须是 {"schema": 2, "phases": [{...}]}'], []
 
@@ -340,6 +408,10 @@ def validate_risks(data: dict, today: date) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     risks = data.get("risks")
+    if isinstance(risks, list):
+        for row in risks:
+            if isinstance(row, dict):
+                _normalize_field(row, RISK_STATUS_ALIASES)
     if not isinstance(risks, list):
         return ['缺少 risks 数组——顶层必须是 {"schema": 2, "risks": [{...}]}'], []
     seen: set[str] = set()
@@ -380,6 +452,10 @@ def validate_releases(data: dict, today: date) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     releases = data.get("releases")
+    if isinstance(releases, list):
+        for row in releases:
+            if isinstance(row, dict):
+                _normalize_field(row, RELEASE_STATUS_ALIASES)
     if not isinstance(releases, list):
         return ['缺少 releases 数组——顶层必须是 {"schema": 2, "releases": [{...}]}'], []
     seen: set[str] = set()
@@ -893,10 +969,10 @@ def check_backlog_cross_refs(root: Path, data: dict) -> list[str]:
             if status in ACTIVE_ITEM_STATUSES:
                 if is_seq_id(entry, "ADR-") and adr_map and entry in adr_map:
                     if adr_map[entry]["state"] == "Superseded":
-                        problems.append(f"{ident}（{status}）引用已作废的 {entry}（Superseded），请核对是否更新")
+                        problems.append(f"{ident}（{status_label(status)}）引用已作废的 {entry}（Superseded），请核对是否更新")
                 elif is_seq_id(entry, "D-") and decision_map and entry in decision_map:
                     if decision_map[entry].get("status") == "superseded":
-                        problems.append(f"{ident}（{status}）引用已替代的 {entry}（superseded），请核对是否更新")
+                        problems.append(f"{ident}（{status_label(status)}）引用已替代的 {entry}（superseded），请核对是否更新")
     return problems
 
 
@@ -1410,6 +1486,184 @@ def iter_sprint_files(root: Path):
                 yield path
 
 
+def is_sprint_manifest_name(name: str) -> bool:
+    return (
+        name.startswith("sprint-")
+        and name.endswith(".json")
+        and not name.endswith(DONE_SUFFIX)
+        and not name.endswith(".receipt.json")
+    )
+
+
+def iter_sprint_manifest_files(root: Path):
+    """SPRINT_DIRS 下平铺的 Sprint manifest（sprint-NNN-*.json），不进 archive/。"""
+    for rel in SPRINT_DIRS:
+        directory = root / rel
+        if not directory.is_dir():
+            continue
+        try:
+            entries = sorted(directory.iterdir())
+        except Exception:
+            continue
+        for path in entries:
+            if is_sprint_manifest_name(path.name):
+                yield path
+
+
+def load_sprint_manifest(path: Path) -> tuple[dict | None, str]:
+    """读取并校验 Sprint JSON manifest，返回 (规范化的 manifest, 错误信息)。
+
+    manifest 是 Sprint 状态、任务清单、多仓承接与卡正文的唯一机器真源。
+    status 兼容中文旧值并归一为 planned / closed。
+    """
+    text = read_text(path)
+    if text is None:
+        return None, f"无法读取 {path.name}"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"{path.name} 不是合法 JSON（第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}）"
+    if not isinstance(data, dict):
+        return None, f"{path.name} 顶层必须是 JSON 对象"
+    if data.get("schema") != SPRINT_MANIFEST_SCHEMA:
+        return None, f"{path.name} 的 schema 必须是 {SPRINT_MANIFEST_SCHEMA}，当前是 {data.get('schema')!r}"
+    stem = data.get("stem")
+    if not isinstance(stem, str) or stem != path.stem:
+        return None, f"{path.name} 的 stem（{stem!r}）必须等于文件主名「{path.stem}」"
+    status_norm = normalize_sprint_status_value(str(data.get("status") or ""))
+    if not status_norm:
+        return None, f"{path.name} 的 status「{data.get('status')}」不合法（{SPRINT_STATUS_HELP}）"
+    data["status"] = status_norm
+
+    items = data.get("items")
+    if not isinstance(items, list) or not items:
+        return None, f"{path.name} 的 items 必须是非空数组"
+    clean_items: list[dict] = []
+    for idx, it in enumerate(items, start=1):
+        if not isinstance(it, dict) or not is_item_id(it.get("id")):
+            return None, f"{path.name} 的 items[{idx}] 缺少合法条目 id（T-/F-/C-/B- + 3~4 位数字）"
+        size = it.get("size")
+        if size is not None and size not in SIZES:
+            return None, f"{path.name} 的 {it.get('id')} size「{size}」不合法（S/M/L）"
+        clean_items.append({"id": it["id"], "size": size, "title": str(it.get("title") or "")})
+    data["items"] = clean_items
+
+    blocks = data.get("blocks")
+    if not isinstance(blocks, dict) or not blocks or any(
+        not isinstance(k, str) or not isinstance(v, str) or not v.strip() for k, v in blocks.items()
+    ):
+        return None, f"{path.name} 的 blocks 必须是非空的对象（单元名 → 卡正文 Markdown）"
+
+    assignments = data.get("assignments") or []
+    if not isinstance(assignments, list):
+        return None, f"{path.name} 的 assignments 必须是数组"
+    clean_assign: list[dict] = []
+    for entry in assignments:
+        if not isinstance(entry, dict) or not is_repo_id(entry.get("repo")):
+            return None, f"{path.name} 的 assignments 含非法仓库项 {entry!r}"
+        raw_ids = entry.get("items")
+        if not isinstance(raw_ids, list) or any(not is_item_id(x) for x in raw_ids):
+            return None, f"{path.name} 中仓库 {entry.get('repo')} 的 items 必须是合法条目 ID 数组"
+        clean_assign.append(
+            {
+                "repo": entry["repo"],
+                "items": list(dict.fromkeys(raw_ids)),
+                "dep": str(entry.get("dep") or "—"),
+                "receipt": str(entry.get("receipt") or ""),
+            }
+        )
+    data["assignments"] = clean_assign
+    data["is_multi"] = bool(data.get("is_multi", len(clean_assign) >= 2))
+    return data, ""
+
+
+def manifest_brief(manifest: dict) -> dict[str, dict]:
+    """从 manifest.assignments 生成 close 跨仓覆盖核对用的简表结构（不碰 Markdown 表格）。"""
+    brief: dict[str, dict] = {}
+    for entry in manifest.get("assignments") or []:
+        brief[entry["repo"]] = {"items": list(entry.get("items") or []), "receipt": entry.get("receipt") or ""}
+    return brief
+
+
+def render_manifest_md(manifest: dict, sprints_rel: str) -> str:
+    """由 JSON manifest 生成 Markdown 视图（只给人和下游 Agent 阅读，不作为机器校验输入）。"""
+    order_items = manifest["items"]
+    size_counts = {"S": 0, "M": 0, "L": 0}
+    task_lines: list[str] = []
+    for entry in order_items:
+        if entry.get("size") in size_counts:
+            size_counts[entry["size"]] += 1
+        task_lines.append(f"- {entry['id']} {entry.get('title', '')} ({entry.get('size')})".rstrip())
+    scale_text = f"共 {len(order_items)} 条（S={size_counts['S']} / M={size_counts['M']} / L={size_counts['L']}）"
+    is_multi = bool(manifest.get("is_multi"))
+    stem = manifest["stem"]
+    execution_result = str(manifest.get("execution_result") or "").strip() or (
+        "待回填（多仓由 agile.py close 汇总回执生成）" if is_multi else "待回填（单仓写 .done.json）"
+    )
+    lines = [
+        f"# Sprint: {manifest.get('theme') or 'Sprint 迭代计划'}",
+        "",
+        f"- 文件名: {stem}",
+        f"- 状态: {manifest['status']}",
+        f"- 周期: {manifest.get('period') or ''}",
+        f"- 目标: {manifest.get('goal') or '见任务卡'}",
+        f"- 规模: {scale_text}",
+        '- 来源: agile-docs/backlog.json（status == "todo" 且 confirmed == true）',
+        f"- 消费方: {'多仓：分发简表 + 按仓四块任务卡' if is_multi else '单仓：本文件 + 四块任务卡'}",
+        f"- 执行结果: {execution_result}",
+        "",
+        "## 任务清单",
+        "",
+        *task_lines,
+        "",
+    ]
+    if is_multi:
+        lines += [
+            "## 多仓分发与回执",
+            "",
+            "| 仓库 | 涵盖条目 | 前置依赖 / 交接契约 | 回执路径 |",
+            "|------|----------|---------------------|----------|",
+        ]
+        for entry in manifest.get("assignments") or []:
+            bids = ", ".join(entry["items"])
+            lines.append(f"| {entry['repo']} | {bids} | {entry.get('dep') or '—'} | `{entry.get('receipt') or ''}` |")
+        lines.append("")
+    lines += ["## 任务卡（每仓/每单元 1 张，四块自包含）", ""]
+    for block in manifest["blocks"].values():
+        lines.append(block.rstrip("\n"))
+        lines.append("")
+    if not is_multi:
+        lines += [
+            "## 回填要求（仅单仓 N = 1 时保留）",
+            "",
+            f"执行完毕后生成 `{sprints_rel}/{stem}{DONE_SUFFIX}`。",
+            "",
+        ]
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def write_sprint_manifest_views(manifest: dict, manifest_path: Path, root: Path) -> tuple[Path, list[str]]:
+    """原子写 manifest JSON + 派生 MD 视图 + 各单元 prompt 文件（三者同源，天然逐字一致）。"""
+    sprints_dir = manifest_path.parent
+    try:
+        sprints_rel = sprints_dir.relative_to(root).as_posix()
+    except ValueError:
+        sprints_rel = sprints_dir.as_posix()
+    sprint_text = render_manifest_md(manifest, sprints_rel)
+    manifest["md_sha256"] = hashlib.sha256(sprint_text.encode("utf-8")).hexdigest()
+    manifest_json = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    atomic_write_text(manifest_path, manifest_json)
+    sprint_path = sprints_dir / f"{manifest['stem']}.md"
+    atomic_write_text(sprint_path, sprint_text)
+    prompts_dir = sprints_dir / "handoffs" / "prompts"
+    prompt_paths: list[str] = []
+    for unit, block in manifest["blocks"].items():
+        prompt_path = prompts_dir / f"{manifest['stem']}-{unit}.md"
+        atomic_write_text(prompt_path, block)
+        prompt_paths.append(str(prompt_path))
+    return sprint_path, prompt_paths
+
+
 def iter_done_files(root: Path):
     """SPRINT_DIRS 下平铺的 *.done.json；`.done.processed.json` 后缀不同，天然不含。"""
     for rel in SPRINT_DIRS:
@@ -1448,9 +1702,32 @@ def iter_receipt_files(root: Path):
 
 
 def scan_sprints(root: Path):
-    """返回 [(文件路径, 文件主名, 元信息, 任务清单)]，按序号升序。"""
-    found = []
+    """返回 [(Sprint路径, 文件主名, 元信息, 任务清单)]，按序号升序。
+
+    存在同名 `.json` manifest 时，状态与任务清单只读 manifest（JSON），不解析 `.md`；
+    只有没有 manifest 的存量 Sprint 才退回读取 `.md` 兼容。
+    """
+    grouped: dict[tuple[str, str], dict[str, Path]] = {}
     for path in iter_sprint_files(root):
+        grouped.setdefault((str(path.parent), path.stem), {})["md"] = path
+    for mpath in iter_sprint_manifest_files(root):
+        grouped.setdefault((str(mpath.parent), mpath.stem), {})["manifest"] = mpath
+
+    found = []
+    for (_dir_key, stem), pair in grouped.items():
+        mpath = pair.get("manifest")
+        if mpath is not None:
+            manifest, err = load_sprint_manifest(mpath)
+            if manifest is not None:
+                meta = {"状态": manifest["status"]}
+                items = [(it["id"], it.get("size")) for it in manifest["items"]]
+            else:
+                # manifest 损坏：绝不退回解析可能被改过的 MD；按未关闭保守处理，由 check 报错
+                meta = {"状态": ""}
+                items = []
+            found.append((pair.get("md") or (mpath.parent / f"{stem}.md"), stem, meta, items))
+            continue
+        path = pair["md"]
         text = read_text(path)
         if text is None:
             continue
@@ -1460,11 +1737,16 @@ def scan_sprints(root: Path):
 
 
 def check_sprint_headers(root: Path) -> list[str]:
-    return [
-        line
-        for _p, stem, meta, _items in scan_sprints(root)
-        for line in sprint_header_problems(stem + ".md", meta)
-    ]
+    problems: list[str] = []
+    for mpath in iter_sprint_manifest_files(root):
+        _manifest, err = load_sprint_manifest(mpath)
+        if err:
+            problems.append(f"Sprint manifest：{err}")
+    for path, stem, meta, _items in scan_sprints(root):
+        if (path.parent / f"{stem}.json").exists():
+            continue  # 有 manifest 的 Sprint 不检查 Markdown 文件头
+        problems.extend(sprint_header_problems(stem + ".md", meta))
+    return problems
 
 
 def check_sprint_consistency(root: Path, data: dict) -> list[str]:
@@ -1781,6 +2063,18 @@ def hook_post_write() -> None:
         base = path.parent.parent
         invalidate_age_cache(base.parent if base.name == DOCS_DIR else base)
         handle_sprint_write(path)
+    elif is_sprint_manifest_name(path.name) and path.parent.name == "sprints":
+        handle_manifest_write(path)
+
+
+def handle_manifest_write(manifest_path: Path) -> None:
+    """PostToolUse 对 manifest JSON 本身做结构校验（Write/Edit 直改 manifest 不合法即拦截）。"""
+    _manifest, err = load_sprint_manifest(manifest_path)
+    if err:
+        emit_block(
+            f"[agile] Sprint manifest 不合规：{err}\n"
+            "  manifest 是 JSON 真源；建议用 sprint-render / sprint-set-status 受控写入，字段见 sprint-schema.yaml 的 manifest 段。"
+        )
 
 
 def handle_json_write(json_path: Path) -> None:
@@ -1900,6 +2194,22 @@ def handle_done_write(done_path: Path, root: Path) -> None:
 def handle_sprint_write(sprint_path: Path) -> None:
     text = read_text(sprint_path)
     if text is None:
+        return
+    manifest_path = sprint_path.parent / f"{sprint_path.stem}.json"
+    if manifest_path.exists():
+        # 有 manifest 的 Sprint：MD 只是视图，不解析其头部做校验，只在偏离真源时给提醒
+        manifest, err = load_sprint_manifest(manifest_path)
+        if err:
+            emit_context("PostToolUse", f"[agile] 对应 manifest 有问题（状态与校验以 JSON 为准）：{err}")
+            return
+        actual_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if manifest.get("md_sha256") and actual_sha != manifest["md_sha256"]:
+            emit_context(
+                "PostToolUse",
+                f"[agile] {sprint_path.name} 与真源 {manifest_path.name} 渲染结果不一致。\n"
+                f"  状态、任务清单与跨仓承接只读 manifest（JSON），直接改 .md 不会生效也不影响校验；"
+                f"如需改状态请跑 agile.py sprint-set-status <序号或主名> <planned|closed>，改卡内容请重跑 sprint-render。",
+            )
         return
     problems = sprint_header_problems(sprint_path.name, parse_sprint_meta(text))
     if not problems:
@@ -2145,12 +2455,12 @@ def describe_state(root: Path, snapshot: dict | None = None) -> list[str]:
     risks = load_json(docs / RISKS_JSON) if (docs / RISKS_JSON).exists() else None
     if isinstance(risks, dict):
         rows = [row for row in (risks.get("risks") or []) if isinstance(row, dict)]
-        active = sum(1 for row in rows if row.get("status") == "活跃")
+        active = sum(1 for row in rows if row.get("status") == RISK_STATUSES[0])
         parts.append(f"风险 {active} 活跃 / 共 {len(rows)}")
     releases = load_json(docs / RELEASES_JSON) if (docs / RELEASES_JSON).exists() else None
     if isinstance(releases, dict):
         rows = [row for row in (releases.get("releases") or []) if isinstance(row, dict)]
-        planned = sum(1 for row in rows if row.get("status") == "规划中")
+        planned = sum(1 for row in rows if row.get("status") == RELEASE_STATUSES[0])
         parts.append(f"发布 {planned} 规划中 / 共 {len(rows)}")
     decisions = load_json(docs / DECISIONS_JSON) if (docs / DECISIONS_JSON).exists() else None
     if isinstance(decisions, dict):
@@ -2284,7 +2594,7 @@ def parse_status_suggestions(text: str) -> tuple[list[str], list[str]]:
         head, sep, tail = split_kv(stripped[2:].strip())
         if not sep or not is_item_id(head):
             continue
-        if tail.startswith("已完成"):
+        if tail.startswith("已完成") or tail.startswith("completed"):
             completed.append(head)
         elif tail.startswith("移至"):
             moved.append(head)
@@ -2478,7 +2788,7 @@ def _git_repo_accessible(repo_path: Path) -> bool:
 
 
 # ── 受控写入子命令（先校验后落盘，Python 直写不走 shell 转义）────────────────────
-OFFICIAL_WRITE_CMDS = ("sprint-render", "backlog-patch")
+OFFICIAL_WRITE_CMDS = ("sprint-render", "sprint-set-status", "backlog-patch")
 
 
 def _load_json_input(args: list[str]) -> tuple[dict | None, Path, str]:
@@ -2701,29 +3011,29 @@ def cli_sprint_render(args: list[str]) -> int:
     if errors:
         return _emit_json_result(False, errors=errors)
 
-    task_lines = []
-    size_counts = {"S": 0, "M": 0, "L": 0}
-    for ident in order:
-        item = b_index[ident]
-        size = item.get("size")
-        if size in size_counts:
-            size_counts[size] += 1
-        task_lines.append(f"- {ident} {item.get('title', '')} ({size})".rstrip())
-
     sprints_dir = _choose_sprints_dir(root, spec.get("sprints_dir"))
     sprint_path = sprints_dir / f"{stem}.md"
-    if sprint_path.exists() and spec.get("overwrite") is not True:
+    manifest_path = sprints_dir / f"{stem}.json"
+    if (sprint_path.exists() or manifest_path.exists()) and spec.get("overwrite") is not True:
         return _emit_json_result(
             False,
             errors=[f"Sprint 文件已存在：{sprint_path}（确认覆盖请显式传 \"overwrite\": true）"],
         )
-    receipt_dir = sprints_dir / "receipts" / seq
-    prompts_dir = sprints_dir / "handoffs" / "prompts"
-    receipt_rel_prefix = f"{sprints_dir.relative_to(root).as_posix()}/receipts/{seq}/"
+    if spec.get("status") is None and manifest_path.exists():
+        existing_manifest, _e = load_sprint_manifest(manifest_path)
+        if existing_manifest is not None:
+            status_norm = existing_manifest["status"]
 
-    # 多仓简表（>=2 张卡时生成，或显式传 brief_rows）
+    try:
+        sprints_rel = sprints_dir.relative_to(root).as_posix()
+    except ValueError:
+        sprints_rel = sprints_dir.as_posix()
+    receipt_dir = sprints_dir / "receipts" / seq
+    receipt_rel_prefix = f"{sprints_rel}/receipts/{seq}/"
+
+    # 多仓承接关系（>=2 张卡时生成，或显式传 brief_rows）
     is_multi = len(cards) >= 2 or bool(spec.get("brief_rows"))
-    brief_rows: list[tuple[str, str, str, str]] = []
+    assignments: list[dict] = []
     if is_multi:
         raw_brief = spec.get("brief_rows")
         if isinstance(raw_brief, list) and raw_brief:
@@ -2731,12 +3041,19 @@ def cli_sprint_render(args: list[str]) -> int:
                 if not isinstance(entry, dict):
                     continue
                 brepo = str(entry.get("repo") or "").strip()
-                bids = entry.get("items") or []
+                raw_bids = entry.get("items")
+                if isinstance(raw_bids, str):
+                    raw_bids = [tok for tok in raw_bids.replace("，", ",").split(",") if tok.strip()]
+                bids = [str(x).strip() for x in (raw_bids or []) if str(x).strip()]
                 bdep = str(entry.get("dep") or "—")
                 breceipt = str(entry.get("receipt") or "").strip() or f"{receipt_rel_prefix}{brepo}.receipt.json"
                 if not is_repo_id(brepo):
                     errors.append(f"brief_rows 仓库 ID「{brepo}」不合规")
-                brief_rows.append((brepo, ", ".join(str(x) for x in bids), bdep, breceipt))
+                if any(not is_item_id(x) for x in bids):
+                    errors.append(f"brief_rows 仓库 {brepo} 的 items 含非法条目 ID：{bids}")
+                assignments.append(
+                    {"repo": brepo, "items": list(dict.fromkeys(bids)), "dep": bdep, "receipt": breceipt}
+                )
         else:
             merged_by_repo: dict[str, list[str]] = {}
             dep_by_repo: dict[str, str] = {}
@@ -2749,107 +3066,118 @@ def cli_sprint_render(args: list[str]) -> int:
                 dep_by_repo.setdefault(repo_id, str(card.get("dep") or "—"))
                 receipt_by_repo.setdefault(repo_id, f"{receipt_rel_prefix}{unit}.receipt.json")
             for repo_id in merged_by_repo:
-                brief_rows.append(
-                    (repo_id, ", ".join(merged_by_repo[repo_id]), dep_by_repo[repo_id], receipt_by_repo[repo_id])
+                assignments.append(
+                    {
+                        "repo": repo_id,
+                        "items": merged_by_repo[repo_id],
+                        "dep": dep_by_repo[repo_id],
+                        "receipt": receipt_by_repo[repo_id],
+                    }
                 )
     if errors:
         return _emit_json_result(False, errors=errors)
 
-    blocks: list[tuple[str, str]] = []
+    blocks_map: dict[str, str] = {}
     for unit, _repo_id, card in rendered_cards:
         unit_receipt = receipt_dir / f"{unit}.receipt.json"
         block = _render_card_block(unit, card, unit_receipt)
         bad_lines = _has_item_id_list_line(block)
         if bad_lines:
             errors.append(f"卡 {unit} 含 `- <条目ID>` 起行行，会被误判为任务清单：{bad_lines}")
-        blocks.append((unit, block))
+        blocks_map[unit] = block
     if errors:
         return _emit_json_result(False, errors=errors)
 
-    period = str(spec.get("period") or f"{date.today().isoformat()} 起")
-    goal_text = str(spec.get("goal") or spec.get("theme") or "见任务卡").strip()
-    scale_text = f"共 {len(order)} 条（S={size_counts['S']} / M={size_counts['M']} / L={size_counts['L']}）"
-    theme = str(spec.get("theme") or "Sprint 迭代计划").strip()
-    lines = [
-        f"# Sprint: {theme}",
-        "",
-        f"- 文件名: {stem}",
-        f"- 状态: {status_norm}",
-        f"- 周期: {period}",
-        f"- 目标: {goal_text}",
-        f"- 规模: {scale_text}",
-        f"- 来源: agile-docs/backlog.json（status == \"待开发\" 且 confirmed == true）",
-        f"- 消费方: {'多仓：分发简表 + 按仓四块任务卡' if is_multi else '单仓：本文件 + 四块任务卡'}",
-        f"- 执行结果: 待回填（{'单仓写 .done.json' if not is_multi else '多仓由 agile.py close 汇总回执生成'}）",
-        "",
-        "## 任务清单",
-        "",
-        *task_lines,
-        "",
-    ]
-    if is_multi:
-        lines += [
-            "## 多仓分发与回执",
-            "",
-            "| 仓库 | 涵盖条目 | 前置依赖 / 交接契约 | 回执路径 |",
-            "|------|----------|---------------------|----------|",
-        ]
-        for brepo, bids, bdep, breceipt in brief_rows:
-            lines.append(f"| {brepo} | {bids} | {bdep} | `{breceipt}` |")
-        lines.append("")
-    lines += ["## 任务卡（每仓/每单元 1 张，四块自包含）", ""]
-    for _unit, block in blocks:
-        lines.append(block.rstrip("\n"))
-        lines.append("")
-    if not is_multi:
-        lines += [
-            "## 回填要求（仅单仓 N = 1 时保留）",
-            "",
-            f"执行完毕后生成 `{sprints_dir.relative_to(root).as_posix()}/{stem}{DONE_SUFFIX}`。",
-            "",
-        ]
-    sprint_text = "\n".join(lines).rstrip("\n") + "\n"
-
-    # 落盘前自检：Sprint 解析结果、切出的卡块与待写 prompt 逐字一致
-    parsed_meta = parse_sprint_meta(sprint_text)
-    parsed_items = parse_sprint_items(sprint_text)
-    meta_problems = sprint_header_problems(sprint_path.name, parsed_meta)
-    if meta_problems:
-        errors.extend(meta_problems)
-    if [ident for ident, _s in parsed_items] != order:
-        errors.append(f"渲染后任务清单解析与预期不一致：{parsed_items}")
+    manifest = {
+        "schema": SPRINT_MANIFEST_SCHEMA,
+        "stem": stem,
+        "status": status_norm,
+        "theme": str(spec.get("theme") or "Sprint 迭代计划").strip(),
+        "period": str(spec.get("period") or f"{date.today().isoformat()} 起"),
+        "goal": str(spec.get("goal") or spec.get("theme") or "见任务卡").strip(),
+        "is_multi": is_multi,
+        "items": [
+            {"id": ident, "size": b_index[ident].get("size"), "title": str(b_index[ident].get("title") or "")}
+            for ident in order
+        ],
+        "assignments": assignments,
+        "blocks": blocks_map,
+    }
+    sprint_text = render_manifest_md(manifest, sprints_rel)
     sliced = slice_sprint_card_prompts(sprint_text)
-    if set(sliced) != {unit for unit, _b in blocks}:
-        errors.append("Sprint 卡块切分结果与 cards 单元集合不一致")
-    else:
-        for unit, block in blocks:
-            if sliced[unit] != block:
-                errors.append(f"卡 {unit} 切片与 prompt 内容非逐字一致（渲染器内部错误）")
-    if errors:
-        return _emit_json_result(False, errors=errors)
+    if sliced != blocks_map:
+        return _emit_json_result(False, errors=["渲染器内部自检失败：MD 视图切片与卡正文不一致"])
 
-    atomic_write_text(sprint_path, sprint_text)
-    prompt_paths: list[str] = []
-    for unit, block in blocks:
-        prompt_path = prompts_dir / f"{stem}-{unit}.md"
-        atomic_write_text(prompt_path, block)
-        prompt_paths.append(str(prompt_path))
+    write_sprint_manifest_views(manifest, manifest_path, root)
 
-    # 落盘后内部跑核心对账并返回精简错误列表
     b_errors, _b_warn = validate(backlog)
-    core_problems = [f"backlog 结构：" + x for x in b_errors]
-    core_problems += [f"Sprint 头：" + x for x in check_sprint_headers(root)]
+    core_problems = ["backlog 结构：" + x for x in b_errors]
+    core_problems += ["Sprint 头：" + x for x in check_sprint_headers(root)]
     core_problems += ["Sprint 对账：" + x for x in check_sprint_consistency(root, backlog)]
     return _emit_json_result(
         not core_problems,
+        manifest=str(manifest_path),
         sprint=str(sprint_path),
         stem=stem,
         status=status_norm,
         items=order,
-        prompts=prompt_paths,
-        prompt_rule="prompt 文件内容 = slice_sprint_card_prompts(Sprint 原文)[unit]，末尾恰好一个换行",
+        prompt_rule="prompt 文件与 manifest.blocks[unit] 逐字一致；状态/清单/承接以 manifest JSON 为准",
         problems=core_problems,
     )
+
+
+def cli_sprint_set_status(args: list[str]) -> int:
+    """sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 执行结果说明]"""
+    root_arg: str | None = None
+    result_text: str | None = None
+    positionals: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg in ("--root", "--result"):
+            if idx + 1 >= len(args):
+                return _emit_json_result(False, errors=[f"{arg} 需要参数"])
+            if arg == "--root":
+                root_arg = args[idx + 1]
+            else:
+                result_text = args[idx + 1]
+            idx += 2
+        elif arg.startswith("-"):
+            return _emit_json_result(False, errors=[f"未知选项 {arg}"])
+        else:
+            positionals.append(arg)
+            idx += 1
+    if len(positionals) < 2:
+        return _emit_json_result(False, errors=["用法：sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]"])
+    root = Path(root_arg) if root_arg else Path.cwd()
+    target_ref = positionals[0].strip()
+    raw_status = positionals[1]
+    status_norm = normalize_sprint_status_value(raw_status)
+    if not status_norm:
+        return _emit_json_result(False, errors=[f"status「{raw_status}」不合法（{SPRINT_STATUS_HELP}）"])
+
+    if target_ref.endswith(".json") or target_ref.endswith(".md"):
+        target_ref = target_ref[:-5] if target_ref.endswith(".json") else target_ref[:-3]
+    target_seq = target_ref.split("-")[1] if target_ref.startswith("sprint-") and "-" in target_ref else target_ref
+    matches: list[Path] = []
+    for mpath in iter_sprint_manifest_files(root):
+        seq = sprint_number(mpath.stem)
+        if mpath.stem == target_ref or (target_seq.isdigit() and seq and int(seq) == int(target_seq)):
+            matches.append(mpath)
+    if not matches:
+        return _emit_json_result(False, errors=[f"找不到匹配「{target_ref}」的 Sprint manifest（.json）；存量纯 .md Sprint 请先迁移"])
+    if len(matches) > 1:
+        return _emit_json_result(False, errors=[f"匹配到多个 Sprint manifest：{', '.join(m.name for m in matches)}，请传完整 stem"])
+
+    mpath = matches[0]
+    manifest, err = load_sprint_manifest(mpath)
+    if manifest is None:
+        return _emit_json_result(False, errors=[err])
+    manifest["status"] = status_norm
+    if result_text is not None:
+        manifest["execution_result"] = result_text
+    _sprint_path, _prompts = write_sprint_manifest_views(manifest, mpath, root)
+    return _emit_json_result(True, manifest=str(mpath), stem=manifest["stem"], status=status_norm)
 
 
 # backlog-patch：detail 代码标识符检测（零正则、只作用于本次改动的条目）
@@ -3027,7 +3355,7 @@ def cli_backlog_patch(args: list[str]) -> int:
                     errors.append(f"{ident} 的 refs 指向已废弃（superseded）决策 {ref}，请更新引用")
                 if is_seq_id(ref, "ADR-") and item.get("status") in ACTIVE_ITEM_STATUSES:
                     if adr_map.get(ref, {}).get("state") == "Superseded":
-                        errors.append(f"{ident}（{item.get('status')}）的 refs 引用已作废 ADR {ref}")
+                        errors.append(f"{ident}（{status_label(item.get('status'))}）的 refs 引用已作废 ADR {ref}")
             detail = item.get("detail") if isinstance(item.get("detail"), list) else []
             detail_refs: set[str] = set()
             for line in detail:
@@ -3109,7 +3437,7 @@ def cli_backlog_patch(args: list[str]) -> int:
 # ── PreToolUse Bash 拦截：堵住绕过 Write/Edit 直接改受保护文件的后门 ─────────────
 PROTECTED_BASENAMES = (BACKLOG_JSON, DECISIONS_JSON)
 OFFICIAL_BASH_ALLOW_CMDS = (
-    "sprint-render", "backlog-patch", "close", "check", "stats",
+    "sprint-render", "sprint-set-status", "backlog-patch", "close", "check", "stats",
     "review", "trend", "report", "brief", "adr-active", "drift",
     "hook-session", "hook-prompt", "hook-post-write", "hook-pre-bash",
 )
@@ -3124,6 +3452,8 @@ def _is_protected_basename(name: str) -> bool:
     if name in PROTECTED_BASENAMES:
         return True
     if name.endswith(RECEIPT_SUFFIX):
+        return True
+    if is_sprint_manifest_name(name):
         return True
     return name.startswith("sprint-") and name.endswith(".md")
 
@@ -3255,7 +3585,9 @@ USAGE = """agile.py —— Backlog 校验、统计、ADR 视图、漂移检测�
   close      [Sprint主名] [中枢根] [--move ID]...      聚合回执生成 .done.json 并按条件推进 repos.json 的 last_sha
              [--no-advance-sha]                        仅生成 .done.json，不自动推进 last_sha
              （有「多仓分发与回执」简表时：跨仓条目须所有应承接仓回执 items 覆盖，否则拒绝 close，--move 可顺延）
-  sprint-render --input <spec.json> [--root 中枢根]      受控生成 Sprint Markdown + 切分卡正文 prompts（逐字一致，先校验后落盘）
+  sprint-render --input <spec.json> [--root 中枢根]      受控生成 Sprint manifest(.json) + MD 视图 + prompts（同源逐字一致）
+  sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]
+                                                       只改 manifest JSON 状态并重新生成 MD 视图（无需手改 .md）
   backlog-patch --input <ops.json> [--root 中枢根]      受控增改 backlog.json / decisions.json（校验 refs/detail/ID 回显，先校验后落盘）
 
   hook-post-write                                      hook 入口：写完文件后校验（decision:block = 需要模型处理）
@@ -3600,7 +3932,9 @@ def cli_close(args: list[str]) -> int:
 
     sprints = scan_sprints(root)
     if sprint_stem is not None:
-        normalized_stem = sprint_stem[:-3] if sprint_stem.endswith(".md") else sprint_stem
+        normalized_stem = sprint_stem[:-5] if sprint_stem.endswith(".json") else (
+            sprint_stem[:-3] if sprint_stem.endswith(".md") else sprint_stem
+        )
         matches = [row for row in sprints if row[1] == normalized_stem]
         if not matches:
             print(f"close: 找不到 Sprint「{normalized_stem}」")
@@ -3708,7 +4042,14 @@ def cli_close(args: list[str]) -> int:
         by_repo.setdefault(repo_id, []).append(rec)
 
     forced_move_set = set(forced_moves)
-    brief = parse_multi_repo_brief(read_text(sprint_path) or "")
+    manifest_path = sprint_path.parent / f"{stem}.json"
+    manifest_obj = None
+    if manifest_path.exists():
+        manifest_obj, m_err = load_sprint_manifest(manifest_path)
+        if manifest_obj is None:
+            print(f"close: Sprint manifest 校验失败：{m_err}")
+            return 1
+    brief = manifest_brief(manifest_obj) if manifest_obj is not None else parse_multi_repo_brief(read_text(sprint_path) or "")
     if brief:
         expected: dict[str, list[str]] = {}
         for repo_id, info in brief.items():
@@ -3744,7 +4085,7 @@ def cli_close(args: list[str]) -> int:
                 print("  · " + line)
             print("处理：补齐对应仓库回执并在 items 中列出该 ID，或显式传 --move <ID> 顺延。")
             return 1
-    elif len(task_ids) > 0:
+    elif len(task_ids) > 0 and manifest_obj is None:
         print("提示：未解析到「多仓分发与回执」简表（单仓或无简表），按现有回执 items 聚合。")
 
     completed: list[str] = []
@@ -3870,6 +4211,8 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "sprint-render":
         return cli_sprint_render(argv[2:])
+    if command == "sprint-set-status":
+        return cli_sprint_set_status(argv[2:])
     if command == "backlog-patch":
         return cli_backlog_patch(argv[2:])
     if command == "hook-session":

@@ -12,7 +12,7 @@
 
 - `✗` 套用人数/天数公式硬凑容量，或无目标拼"杂项堆" → `✓` 先确认一句话 Sprint 目标，再结合条目数与 `S`/`M`/`L` 组合取舍；说不出目标即换入/换出条目。
 - `✗` 把 `L` 级高风险/跨仓大条目直接硬塞进 Sprint → `✓` 先回 `agile-backlog` 拆分并确认边界后再纳入。
-- `✗` 纳入 `confirmed: false` 或 `阻塞中`/`已后置` 条目 → `✓` 仅取 `status == "待开发"` 且 `confirmed == true` 的条目（ID 兼容 `T-`/`F-`/`B-`/`C-` 等前缀）。
+- `✗` 纳入 `confirmed: false` 或 `blocked`（阻塞中）/`deferred`（已后置）条目 → `✓` 仅取 `status == "todo"`（待开发）且 `confirmed == true` 的条目（ID 兼容 `T-`/`F-`/`B-`/`C-` 等前缀）。
 - `size` 档位定义权威在 `agile-backlog/references/backlog-rules.md`；本技能只消费 `size` 做定容参考，不另立估算标准。
 
 ## 二、单仓与多仓分流规则

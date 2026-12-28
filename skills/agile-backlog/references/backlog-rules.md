@@ -27,7 +27,7 @@
 | `repos` | — | 可选，`string[]`（如 `["api-server", "web-admin"]`）。若 `agile-docs/repos.json` 存在，元素须匹配已登记 ID |
 | `size` | ✅ | `S` / `M` / `L`（见下方说明） |
 | `priority` | ✅ | `Must` / `Should` / `Could` / `Won't` |
-| `status` | ✅ | `待开发` / `阻塞中` / `已后置` / `已完成` / `已撤回`（默认 `待开发`） |
+| `status` | ✅ | 英文规范值：`todo` / `blocked` / `deferred` / `completed` / `withdrawn`（默认 `todo`；中文旧值 `待开发`/`阻塞中`/`已后置`/`已完成`/`已撤回` 仅作读取兼容，`backlog-patch` 落盘统一写英文） |
 | `refs` | — | 可选，`string[]`，元素须匹配 `T-/F-/C-/B-/ADR-/D-` + 3~4 位数字。`detail` 散文中提及的 ID **必须同步回显到 `refs[]`**（`agile.py check` 仅校验 `refs[]`，零正则） |
 | `basis` | — | 规模来源（agent 推荐 / 用户确认）+ 优先级依据（开发顺序 / MoSCoW / 依赖 / ADR 优先级） |
 | `confirmed` | ✅ | `true`（已与用户确认）/ `false`（agent 推荐待确认，Sprint 取用前须显式转 `true`） |
@@ -76,24 +76,24 @@
 ## 五、状态流转与「可注记不可改写」
 
 ```
-待开发 ──→ 已完成（整体交付验收）
-  ├─→ 阻塞中（外部/前置阻塞，detail 写明原因）
-  ├─→ 已后置（有意延后，暂不入当前规划）
-  └─→ 已撤回（不参与排序/统计，留痕追溯）
+todo（待开发）──→ completed（已完成，整体交付验收）
+  ├─→ blocked（阻塞中，外部/前置阻塞，detail 写明原因）
+  ├─→ deferred（已后置，有意延后，暂不入当前规划）
+  └─→ withdrawn（已撤回，不参与排序/统计，留痕追溯）
 ```
 
 **5 态枚举**（`status` 字段）：
-- `待开发`：默认状态，**唯一计入可规划池的状态**；Sprint 闭环时 `moved_next` 回到此态（`priority` 不变）
-- `阻塞中`：存在阻塞，须在 `detail` 写明阻塞原因；**不计入可规划 `待开发` 池，不触发长期待办复核提醒**
-- `已后置`：有意延后；**不计入可规划 `待开发` 池，不触发长期待办复核提醒**
-- `已完成`：整体交付完成（单执行者过 DoD 后阶段 4 同步；多仓由 `agile.py close` 生成 `.done.json` 后走同一路径同步）
-- `已撤回`：不再需要，排除出排序与统计，追加「撤回时间 / 撤回原因 / 决策来源」留痕
+- `todo`（待开发）：默认状态，**唯一计入可规划池的状态**；Sprint 闭环时 `moved_next` 回到此态（`priority` 不变）
+- `blocked`（阻塞中）：存在阻塞，须在 `detail` 写明阻塞原因；**不计入可规划 `todo` 池，不触发长期待办复核提醒**
+- `deferred`（已后置）：有意延后；**不计入可规划 `todo` 池，不触发长期待办复核提醒**
+- `completed`（已完成）：整体交付完成（单执行者过 DoD 后阶段 4 同步；多仓由 `agile.py close` 生成 `.done.json` 后走同一路径同步）
+- `withdrawn`（已撤回）：不再需要，排除出排序与统计，追加「撤回时间 / 撤回原因 / 决策来源」留痕
 
 **确认状态**（独立于 `status`，`confirmed` 字段）：`true` 已确认 / `false` 待确认（Sprint 取用前须显式转 `true`）。
 
 ### 长期待办复核（派生信号）
 
-**长期未完成**：`status == 待开发`、不在任何活跃 Sprint、`created_at` 距今 ≥30 天（`阻塞中` / `已后置` **不计入**）。曾进入历史 Sprint 仍为 `待开发` 的也算，按未归档 Sprint 文件或 `planned_sprints` 区分「从未纳入 / 曾纳入」。
+**长期未完成**：`status == "todo"`、不在任何活跃 Sprint、`created_at` 距今 ≥30 天（`blocked` / `deferred` **不计入**）。曾进入历史 Sprint 仍为 `todo` 的也算，按未归档 Sprint 文件（manifest `items` 或 `.md` 兼容）或 `planned_sprints` 区分「从未纳入 / 曾纳入」。
 
 **待复核**：长期未完成条目中，`last_reviewed_at` 缺失或距今 ≥30 天。年龄始终从 `created_at` 算。
 
@@ -105,7 +105,7 @@
 
 - **禁止将已完成条目的 `detail` 清空为 `[]`**，至少保留一条最终总结或交接摘要行
 - ✓ 后续修订追加注记：`> [YYYY-MM-DD] {变更摘要}。**已完成状态不变**。`
-- ✗ 禁止删改旧验收、改规模或篡改关联；若用户裁决废止，状态改 `已撤回` 并保留历史注记
+- ✗ 禁止删改旧验收、改规模或篡改关联；若用户裁决废止，状态改 `withdrawn`（已撤回）并保留历史注记
 
 ## 六、门禁
 
@@ -132,7 +132,7 @@
           "repos": ["order-service", "web-app"],
           "size": "M",
           "priority": "Must",
-          "status": "待开发",
+          "status": "todo",
           "refs": ["ADR-007"],
           "basis": "agent 推荐 / 缺陷止血",
           "confirmed": false,
@@ -156,7 +156,7 @@
 
 ```bash
 python <插件根>/scripts/agile.py stats      [中枢根]   # 全量重算：规模/状态分布 + 长期未完成/待复核汇总
-python <插件根>/scripts/agile.py review     [中枢根]   # 只读列出长期未完成（仅待开发）、Sprint 历史与复核状态
+python <插件根>/scripts/agile.py review     [中枢根]   # 只读列出长期未完成（仅 todo）、Sprint 历史与复核状态
 python <插件根>/scripts/agile.py check      [中枢根]   # 结构/日期/repos/refs/Sprint/回填/.done/risks/releases/decisions 校验，有问题返回 1
 python <插件根>/scripts/agile.py trend      [中枢根]   # 已关闭 Sprint 趋势：承诺/完成/顺延与反复顺延条目
 python <插件根>/scripts/agile.py report     [中枢根]   # 一页纸状态：战略/Backlog/风险/发布/决策/趋势
@@ -170,7 +170,7 @@ python <插件根>/scripts/agile.py close      [Sprint主名] [中枢根] [--mov
 
 ### 7.3 统计
 
-统计统一由 `agile.py stats` 全量重算：排除 `status == "已撤回"`；可规划池仅计 `status == "待开发"`（`阻塞中`/`已后置` 单独统计且不入长期待办）。无脚本时覆盖式全量重算，**禁在旧数字上增量加减**。
+统计统一由 `agile.py stats` 全量重算：排除 `status == "withdrawn"`；可规划池仅计 `status == "todo"`（`blocked`/`deferred` 单独统计且不入长期待办）。无脚本时覆盖式全量重算，**禁在旧数字上增量加减**。
 
 ### 7.4 历史迁移备注
 

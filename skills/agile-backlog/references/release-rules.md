@@ -12,7 +12,7 @@
       "id": "v1.0",
       "title": "首个可用版本",
       "items": ["F-001", "T-003"],
-      "status": "规划中",
+      "status": "planned",
       "checks": { "rollback": true, "migration": false, "notice": false },
       "released_at": "2026-12-01"
     }
@@ -25,15 +25,15 @@
 | id | ✅ | 版本号即 ID（如 `v1.0`），全局唯一 |
 | title | ✅ | 一句话版本目标 |
 | items | ✅ | 构成条目的 ID 列表（T-/F-/C-/B-，须存在于 `backlog.json`） |
-| status | ✅ | 规划中 / 已发布 / 已取消 |
+| status | ✅ | 英文规范值：`planned` / `released` / `cancelled`（中文旧值 规划中/已发布/已取消 仅读取兼容） |
 | checks | ✅ | 固定三键布尔，语义见 §三 |
-| released_at | 已发布时 ✅ | 规划中 = 计划发布日（可为未来）；已发布 = 实际发布日期（不得晚于当天） |
+| released_at | `released` 时 ✅ | `planned` = 计划发布日（可为未来）；`released` = 实际发布日期（不得晚于当天） |
 
 ## 二、流转
 
 ```
-规划中 ──→ 已发布（checks 过 + released_at）
-   └────→ 已取消（不删记录，原因注明在 title 或 basis）
+planned（规划中）──→ released（已发布，checks 过 + released_at）
+   └────→ cancelled（已取消，不删记录，原因注明在 title 或 basis）
 ```
 
 - 状态变更由**用户裁决**，agent 不自动标已发布
