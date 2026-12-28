@@ -57,7 +57,8 @@ manifest:
   write_commands:
     render: "agile.py sprint-render --input <spec.json> [--root 中枢根]（--input 或 stdin 传 JSON；落盘同时写 .json manifest + .md 视图 + prompts；overwrite:true 未显式传 status 时继承原 manifest.status，并清理本 Sprint 不再使用的旧 unit prompt；多仓卡 repo 必须在 repos.json 注册，未传 repo 时仅当 unit 本身是注册仓库 ID 才接受）"
     set_status: "agile.py sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]（改状态唯一推荐入口：只原子写 manifest JSON 的 status / execution_result，完全不触碰 .md 与 prompts）"
-    migrate: "agile.py sprint-migrate [序号或主名] [--root 中枢根]（把存量纯 .md Sprint 迁移生成 manifest：原 .md 字节保持不变，blocks 取原卡块切片，补齐/对齐 prompt；迁移后可直接用 sprint-set-status）"
+    migrate: "agile.py sprint-migrate [序号或主名] [--root 中枢根]（把存量纯 .md Sprint 迁移生成 manifest：原 .md 字节保持不变，blocks 取原卡块切片，补齐/对齐 prompt；assignments.repo 未在 repos.json 注册且无法由 backlog 条目 repos 唯一推断归属时拒绝迁移不落盘；迁移后可直接用 sprint-set-status）"
+    assignment_rule: "manifest.assignments 按任务卡 unit 粒度记录（每项含 unit、repo、items、receipt），同仓多卡各自一条；assignment.receipt 与对应卡正文/prompt 中写给下游的回执路径严格一致，close 按 assignments 的全部回执路径收票、合并同仓 items 做覆盖核对"
   protection: "PreToolUse(Bash) 拦截脚本/重定向直写 manifest；PostToolUse(Write|Edit) 拦截不合规 manifest 内容"
 
 # 执行结果回传：单仓由执行 Agent 写入；多仓关轮时由中枢 agile.py close 汇总生成

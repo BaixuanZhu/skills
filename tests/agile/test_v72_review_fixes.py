@@ -338,5 +338,136 @@ class AgileReviewFixesTests(unittest.TestCase):
         self.assertEqual(rc_chk2, 0, out_chk2)
 
 
+    def test_close_same_repo_multi_cards_and_brief_rows_receipt_paths(self):
+        root = self.tmp / "multiunit"
+        docs = root / "agile-docs"
+        docs.mkdir(parents=True)
+        items = [
+            {"id": "F-101", "title": "一阶段", "type": "功能", "size": "M", "priority": "Must", "status": "todo",
+             "confirmed": True, "repos": ["api-server", "web-app"], "refs": [], "detail": [], "created_at": "2026-12-01"},
+            {"id": "F-102", "title": "二阶段", "type": "功能", "size": "M", "priority": "Must", "status": "todo",
+             "confirmed": True, "repos": ["api-server", "web-app"], "refs": [], "detail": [], "created_at": "2026-12-01"},
+        ]
+        (docs / "backlog.json").write_text(json.dumps({"schema": 2, "phases": [{"id": 1, "title": "P", "items": items}]}, ensure_ascii=False), encoding="utf-8")
+        (docs / "repos.json").write_text(json.dumps({
+            "schema": 2, "repos": [{"id": "api-server", "path": "", "branch": "HEAD"}, {"id": "web-app", "path": "", "branch": "HEAD"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        rc, out, _ = run_cli(["sprint-render", "--root", root], {
+            "seq": 5, "date": "20261228", "theme": "同仓多卡",
+            "cards": [
+                {"unit": "api-server-1", "repo": "api-server", "items": ["F-101"], "goal": "g"},
+                {"unit": "api-server-2", "repo": "api-server", "items": ["F-102"], "goal": "g"},
+                {"unit": "web-app", "repo": "web-app", "items": ["F-101", "F-102"], "goal": "g"},
+            ],
+        })
+        self.assertEqual(rc, 0, out)
+        stem = "sprint-005-20261228"
+        sprints = root / "sprints"
+        manifest = json.loads((sprints / (stem + ".json")).read_text(encoding="utf-8"))
+
+        # 按每张卡正文里印的回执路径原样写回执（完全模拟下游执行方）
+        for unit, block in manifest["blocks"].items():
+            repo = next(a["repo"] for a in manifest["assignments"] if a.get("unit") == unit)
+            ids = next(a["items"] for a in manifest["assignments"] if a.get("unit") == unit)
+            rc_line = [ln for ln in block.splitlines() if "回执路径" in ln][0]
+            rc_path = Path(rc_line.split("`")[1])
+            rc_path.parent.mkdir(parents=True, exist_ok=True)
+            rc_path.write_text(json.dumps({
+                "sprint": stem, "repo": repo, "items": ids, "result": "completed",
+                "summary": unit, "changed_files": ["a.py"],
+            }, ensure_ascii=False), encoding="utf-8")
+
+        rc_c, out_c, _ = run_cli(["close", stem, root, "--no-advance-sha"])
+        self.assertEqual(rc_c, 0, out_c)
+        done = json.loads((sprints / (stem + ".done.json")).read_text(encoding="utf-8"))
+        self.assertEqual(sorted(done["completed"]), ["F-101", "F-102"])
+
+        # brief_rows 不传 receipt 时，assignments 里的回执文件名必须与卡正文一致
+        rc2, out2, _ = run_cli(["sprint-render", "--root", root], {
+            "seq": 6, "date": "20261228", "theme": "brief_rows", "sprints_dir": "sprints",
+            "brief_rows": [{"repo": "api-server", "items": ["F-101"]}, {"repo": "web-app", "items": ["F-101"]}],
+            "cards": [
+                {"unit": "api-unit", "repo": "api-server", "items": ["F-101"], "goal": "g"},
+                {"unit": "web-unit", "repo": "web-app", "items": ["F-101"], "goal": "g"},
+            ],
+        })
+        self.assertEqual(rc2, 0, out2)
+        m2 = json.loads((sprints / "sprint-006-20261228.json").read_text(encoding="utf-8"))
+        for unit, block in m2["blocks"].items():
+            card_rc_name = [ln for ln in block.splitlines() if "回执路径" in ln][0].split("`")[1].replace("\\", "/").rsplit("/", 1)[-1]
+            matched = [a for a in m2["assignments"] if a.get("unit") == unit]
+            self.assertEqual(len(matched), 1)
+            self.assertTrue(matched[0]["receipt"].replace("\\", "/").endswith(card_rc_name), (card_rc_name, matched[0]["receipt"]))
+
+    def test_pre_bash_official_redirect_and_non_agile_cwd_targets(self):
+        root = self.tmp / "hubroot"
+        (root / "agile-docs").mkdir(parents=True)
+        (root / "sprints").mkdir(parents=True)
+        bp = root / "agile-docs" / "backlog.json"
+        bp.write_text("{}\n", encoding="utf-8")
+
+        # 官方子命令后接重定向/tee 覆盖保护文件也必须拦截
+        for cmd in (
+            f'py -3 "{AGILE_PY}" check --root "{root}" > "{bp}"',
+            f'py -3 "{AGILE_PY}" stats "{root}" | tee "{bp}"',
+        ):
+            out = hook("hook-pre-bash", {"cwd": str(root), "tool_input": {"command": cmd}})
+            self.assertEqual(out.get("decision"), "block", cmd)
+        # 普通输出重定向到非保护日志文件放行
+        out_ok = hook("hook-pre-bash", {"cwd": str(root), "tool_input": {"command": f'py -3 "{AGILE_PY}" check --root "{root}" > "{self.tmp / "log.txt"}"'}})
+        self.assertEqual(out_ok, {})
+
+        # cwd 在外部代码仓时通过绝对路径写中枢保护文件 -> 拦截
+        ext = self.tmp / "ext-code-repo"
+        ext.mkdir()
+        out_ext = hook("hook-pre-bash", {"cwd": str(ext), "tool_input": {"command": f'py -c "open(r\'{bp}\',\'w\').write(\'{{}}\')"'}})
+        self.assertEqual(out_ext.get("decision"), "block")
+
+        # cwd 在中枢子目录时写上级 agile-docs/backlog.json -> 拦截
+        out_sub = hook("hook-pre-bash", {"cwd": str(root / "sprints"), "tool_input": {"command": 'echo {} > ../agile-docs/backlog.json'}})
+        self.assertEqual(out_sub.get("decision"), "block")
+
+        # 非敏捷目录写普通同名文件 -> 不干预
+        plain = self.tmp / "plain"
+        (plain / "sprints").mkdir(parents=True)
+        self.assertEqual(hook("hook-pre-bash", {"cwd": str(plain), "tool_input": {"command": "echo x > sprints/sprint-001.md"}}), {})
+
+    def test_parse_brief_merges_and_migrate_repo_inference(self):
+        md_txt = "## 多仓分发与回执\n\n| 仓库 | 涵盖条目 | 回执路径 |\n|------|----------|----------|\n| r1 | F-025 | a.json |\n| r1 | F-026 | b.json |\n"
+        self.assertEqual(agile_mod.parse_multi_repo_brief(md_txt)["r1"]["items"], ["F-025", "F-026"])
+
+        # 迁移时：卡名 server/client 与注册仓不一致时，优先用 backlog 条目的 repos 字段推断；无法推断则拒绝不落盘
+        root = self.tmp / "migrepo"
+        (root / "agile-docs").mkdir(parents=True)
+        (root / "sprints").mkdir(parents=True)
+        (root / "agile-docs" / "repos.json").write_text(json.dumps({
+            "schema": 2, "repos": [{"id": "api-server", "path": "", "branch": "HEAD"}, {"id": "web-app", "path": "", "branch": "HEAD"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        bpath = root / "agile-docs" / "backlog.json"
+        base_items = [
+            {"id": "T-001", "title": "x", "type": "技术", "size": "S", "priority": "Must", "status": "todo", "confirmed": True, "repos": [], "refs": [], "detail": [], "created_at": "2026-12-01"},
+            {"id": "T-002", "title": "y", "type": "技术", "size": "S", "priority": "Must", "status": "todo", "confirmed": True, "repos": [], "refs": [], "detail": [], "created_at": "2026-12-01"},
+        ]
+        bpath.write_text(json.dumps({"schema": 2, "phases": [{"id": 1, "title": "P", "items": base_items}]}, ensure_ascii=False), encoding="utf-8")
+        md = root / "sprints" / "sprint-002-20261201.md"
+        md.write_text(
+            "# Sprint: 老轮\n\n- 状态: 规划完成\n\n## 任务清单\n\n- T-001 x (S)\n- T-002 y (S)\n\n## 任务卡\n\n"
+            "### 任务卡：server（涵盖：T-001）\n\n1. **目标**：a\n\n### 任务卡：client（涵盖：T-002）\n\n1. **目标**：b\n",
+            encoding="utf-8",
+        )
+        rc1, out1, _ = run_cli(["sprint-migrate", "2", "--root", root])
+        self.assertEqual(rc1, 1, out1)
+        self.assertFalse((root / "sprints" / "sprint-002-20261201.json").exists(), "迁移失败不得留下假 manifest")
+
+        # 给 backlog 条目补 repos 归属后可推断成功且迁移后 check 通过
+        base_items[0]["repos"] = ["api-server"]
+        base_items[1]["repos"] = ["web-app"]
+        bpath.write_text(json.dumps({"schema": 2, "phases": [{"id": 1, "title": "P", "items": base_items}]}, ensure_ascii=False), encoding="utf-8")
+        rc2, out2, _ = run_cli(["sprint-migrate", "2", "--root", root])
+        self.assertEqual(rc2, 0, out2)
+        rc_chk, out_chk, _ = run_cli(["check", root])
+        self.assertEqual(rc_chk, 0, out_chk)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

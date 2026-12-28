@@ -1417,7 +1417,12 @@ def parse_multi_repo_brief(text: str) -> dict[str, dict]:
             if is_item_id(token) and token not in idents:
                 idents.append(token)
         receipt = cells[col_receipt].strip("`").strip() if col_receipt is not None and col_receipt < len(cells) else ""
-        brief[repo] = {"items": idents, "receipt": receipt}
+        cur_b = brief.setdefault(repo, {"items": [], "receipt": ""})
+        for ident in idents:
+            if ident not in cur_b["items"]:
+                cur_b["items"].append(ident)
+        if not cur_b["receipt"] and receipt:
+            cur_b["receipt"] = receipt
     return brief
 
 
@@ -1565,9 +1570,11 @@ def load_sprint_manifest(path: Path) -> tuple[dict | None, str]:
         raw_ids = entry.get("items")
         if not isinstance(raw_ids, list) or any(not is_item_id(x) for x in raw_ids):
             return None, f"{path.name} 中仓库 {entry.get('repo')} 的 items 必须是合法条目 ID 数组"
+        unit_val = str(entry.get("unit") or entry["repo"]).strip() or entry["repo"]
         clean_assign.append(
             {
                 "repo": entry["repo"],
+                "unit": unit_val,
                 "items": list(dict.fromkeys(raw_ids)),
                 "dep": str(entry.get("dep") or "—"),
                 "receipt": str(entry.get("receipt") or ""),
@@ -3187,13 +3194,34 @@ def cli_sprint_render(args: list[str]) -> int:
     receipt_dir = sprints_dir / "receipts" / seq
     receipt_rel_prefix = f"{sprints_rel}/receipts/{seq}/"
 
-    # 多仓承接关系（>=2 张卡时生成，或显式传 brief_rows）
+    # 多仓承接关系（>=2 张卡时生成，或显式传 brief_rows）。
+    # 不变量：每张卡（unit）在 assignments 中必有对应条目，且 assignment.receipt 与卡正文写的回执路径指向同一文件。
     is_multi = len(cards) >= 2 or bool(spec.get("brief_rows"))
     assignments: list[dict] = []
+    # 每卡最终回执路径（绝对路径用于卡正文，相对 root 的 posix 路径用于 manifest.receipt）
+    unit_rc_abs: dict[str, Path] = {unit: receipt_dir / f"{unit}.receipt.json" for unit, _r, _c in rendered_cards}
+    unit_rc_rel: dict[str, str] = {unit: f"{receipt_rel_prefix}{unit}.receipt.json" for unit, _r, _c in rendered_cards}
+    card_by_unit = {unit: (repo_id, card) for unit, repo_id, card in rendered_cards}
+
+    def _to_rel_rc(abs_or_raw: str, default_name: str) -> tuple[Path, str]:
+        if abs_or_raw:
+            rp = Path(abs_or_raw)
+            full = rp if rp.is_absolute() else (root / rp)
+            try:
+                rel = full.relative_to(root).as_posix()
+            except ValueError:
+                rel = full.as_posix()
+            return full, rel
+        return receipt_dir / default_name, f"{receipt_rel_prefix}{default_name}"
+
     if is_multi:
         raw_brief = spec.get("brief_rows")
+        # 先按卡粒度建立 assignment（items 取卡内 items，可被 brief_rows 覆盖 items 子集/dep）
         if isinstance(raw_brief, list) and raw_brief:
-            for entry in raw_brief:
+            used_brief_rows: set[int] = set()
+            # 校验 brief_rows 行合法性 + 预先登记自定义 receipt 到对应 unit（若有显式 unit 字段）
+            parsed_brief: list[tuple[int, str, list, str, str, str]] = []
+            for b_idx, entry in enumerate(raw_brief):
                 if not isinstance(entry, dict):
                     continue
                 brepo = str(entry.get("repo") or "").strip()
@@ -3202,34 +3230,58 @@ def cli_sprint_render(args: list[str]) -> int:
                     raw_bids = [tok for tok in raw_bids.replace("，", ",").split(",") if tok.strip()]
                 bids = [str(x).strip() for x in (raw_bids or []) if str(x).strip()]
                 bdep = str(entry.get("dep") or "—")
-                breceipt = str(entry.get("receipt") or "").strip() or f"{receipt_rel_prefix}{brepo}.receipt.json"
+                breceipt = str(entry.get("receipt") or "").strip()
+                bunit = str(entry.get("unit") or "").strip()
                 if not is_repo_id(brepo):
                     errors.append(f"brief_rows 仓库 ID「{brepo}」不合规")
                 elif known_repos is not None and brepo not in known_repos:
                     errors.append(f"brief_rows 仓库「{brepo}」未在 repos.json 注册")
                 if any(not is_item_id(x) for x in bids):
                     errors.append(f"brief_rows 仓库 {brepo} 的 items 含非法条目 ID：{bids}")
+                parsed_brief.append((b_idx, brepo, bids, bdep, breceipt, bunit))
+            for b_idx, brepo, bids, bdep, breceipt, bunit in parsed_brief:
+                if errors:
+                    break
+                matched_unit = ""
+                if bunit and bunit in card_by_unit:
+                    matched_unit = bunit
+                else:
+                    same_repo_units = [u for u, r, _c in rendered_cards if r == brepo]
+                    if len(same_repo_units) == 1 and (not bunit or bunit == brepo):
+                        matched_unit = same_repo_units[0]
+                    elif bunit and bunit not in card_by_unit:
+                        errors.append(f"brief_rows 指定的 unit「{bunit}」在 cards 中不存在")
+                if breceipt and matched_unit:
+                    full_rc, rel_rc = _to_rel_rc(breceipt, Path(breceipt).name)
+                    unit_rc_abs[matched_unit] = full_rc
+                    unit_rc_rel[matched_unit] = rel_rc
+                    used_brief_rows.add(b_idx)
+            if errors:
+                return _emit_json_result(False, errors=errors)
+            # 每张卡生成一条 assignment；items 若被 brief_rows 精简到该卡对应子集则使用之
+            for unit, repo_id, card in rendered_cards:
+                c_items = list(card["items"])
+                for b_idx, brepo, bids, _bdep, _breceipt, bunit in parsed_brief:
+                    if b_idx in used_brief_rows and bunit == unit:
+                        subset = [x for x in bids if x in card["items"]] or bids
+                        c_items = subset
+                dep_val = str(card.get("dep") or "—")
+                for _b_idx, brepo, _bids, bdep, _breceipt, bunit in parsed_brief:
+                    if (bunit == unit) or (not bunit and brepo == repo_id):
+                        dep_val = bdep
+                        break
                 assignments.append(
-                    {"repo": brepo, "items": list(dict.fromkeys(bids)), "dep": bdep, "receipt": breceipt}
+                    {"repo": repo_id, "unit": unit, "items": c_items, "dep": dep_val, "receipt": unit_rc_rel[unit]}
                 )
         else:
-            merged_by_repo: dict[str, list[str]] = {}
-            dep_by_repo: dict[str, str] = {}
-            receipt_by_repo: dict[str, str] = {}
             for unit, repo_id, card in rendered_cards:
-                merged = merged_by_repo.setdefault(repo_id, [])
-                for ident in card["items"]:
-                    if ident not in merged:
-                        merged.append(ident)
-                dep_by_repo.setdefault(repo_id, str(card.get("dep") or "—"))
-                receipt_by_repo.setdefault(repo_id, f"{receipt_rel_prefix}{unit}.receipt.json")
-            for repo_id in merged_by_repo:
                 assignments.append(
                     {
                         "repo": repo_id,
-                        "items": merged_by_repo[repo_id],
-                        "dep": dep_by_repo[repo_id],
-                        "receipt": receipt_by_repo[repo_id],
+                        "unit": unit,
+                        "items": list(card["items"]),
+                        "dep": str(card.get("dep") or "—"),
+                        "receipt": unit_rc_rel[unit],
                     }
                 )
     if errors:
@@ -3237,8 +3289,8 @@ def cli_sprint_render(args: list[str]) -> int:
 
     blocks_map: dict[str, str] = {}
     for unit, _repo_id, card in rendered_cards:
-        unit_receipt = receipt_dir / f"{unit}.receipt.json"
-        block = _render_card_block(unit, card, unit_receipt)
+        # 卡正文回执路径与 assignments[unit].receipt 严格同源，保证 close 定位到的正是下游写的文件
+        block = _render_card_block(unit, card, unit_rc_abs[unit])
         bad_lines = _has_item_id_list_line(block)
         if bad_lines:
             errors.append(f"卡 {unit} 含 `- <条目ID>` 起行行，会被误判为任务清单：{bad_lines}")
@@ -3424,11 +3476,17 @@ def cli_sprint_migrate(args: list[str]) -> int:
 
     brief = parse_multi_repo_brief(text)
     assignments: list[dict] = []
+    known_r = load_repo_ids(root)
+    mig_errors: list[str] = []
     if brief:
         for repo, info in brief.items():
+            if known_r is not None and repo not in known_r:
+                mig_errors.append(f"原 .md 分发简表中的仓库「{repo}」未在 repos.json 注册，请先修正简表后再迁移")
+                continue
             rids = [x for x in info.get("items", []) if x in known_item_ids]
             assignments.append({
                 "repo": repo,
+                "unit": repo,
                 "items": rids,
                 "dep": "—",
                 "receipt": info.get("receipt") or f"{sprints_rel}/receipts/{seq}/{repo}.receipt.json",
@@ -3448,15 +3506,35 @@ def cli_sprint_migrate(args: list[str]) -> int:
                         bids.append(tok)
             if not bids:
                 bids = [it["id"] for it in manifest_items if len(blocks) == 1]
-            known_r = load_repo_ids(root)
-            repo_val = unit if (not known_r or unit in known_r) else (next(iter(known_r)) if len(known_r) == 1 else unit)
+            repo_val = unit
+            if known_r is not None and unit not in known_r:
+                # 用 backlog 条目自身声明的 repos 推断该卡归属仓（所有条目共同归属且唯一时采用）
+                candidate_sets = []
+                for ident in bids:
+                    rlist = b_index.get(ident, {}).get("repos")
+                    if isinstance(rlist, list) and rlist:
+                        candidate_sets.append(set(x for x in rlist if x in known_r))
+                inferred = set.intersection(*candidate_sets) if candidate_sets else set()
+                if len(inferred) == 1:
+                    repo_val = next(iter(inferred))
+                elif len(known_r) == 1:
+                    repo_val = next(iter(known_r))
+                else:
+                    mig_errors.append(
+                        f"任务卡 unit「{unit}」无法唯一映射到 repos.json 已注册仓库（已注册：{', '.join(sorted(known_r))}）；"
+                        "请先将卡名或卡内条目归属对齐到已注册仓库 ID 后重试"
+                    )
+                    continue
             if repo_val and is_repo_id(repo_val):
                 assignments.append({
                     "repo": repo_val,
+                    "unit": unit,
                     "items": bids,
                     "dep": "—",
                     "receipt": f"{sprints_rel}/receipts/{seq}/{unit}.receipt.json",
                 })
+    if mig_errors:
+        return _emit_json_result(False, errors=mig_errors)
 
     st = sprint_status(meta)
     status_norm = st if st in SPRINT_STATUSES else "planned"
@@ -3899,31 +3977,136 @@ def _strip_quoted_strings(text: str) -> str:
     return "".join(out)
 
 
-def _is_active_protected_target(target: str, cwd: Path) -> bool:
-    """目标路径是否指向项目内活跃位置（sprints/、agile-docs/ 或项目根）下的受保护文件。
+def _find_hub_root_for_path(rp: Path) -> Path | None:
+    """向上找磁盘上真实存在 agile-docs 目录的中枢根。"""
+    for cur in rp.parents:
+        if (cur / DOCS_DIR).is_dir():
+            return cur
+    return None
 
-    指向 /tmp、backup 等目录的同名备份文件不算活跃目标，避免备份到外部被误拦。
+
+def _is_active_protected_target(target: str, cwd: Path) -> bool:
+    """目标路径本身是否指向某个敏捷中枢下的活跃受保护文件（不依赖会话 cwd 所在位置）。
+
+    - 支持 cwd 在外部代码仓或中枢子目录时通过绝对/相对路径写中枢保护文件的识别；
+    - 指向 /tmp、backup 或 archive 的同名备份/归档文件不算活跃目标；
+    - 非敏捷目录（磁盘向上找不到 agile-docs）里的普通同名文件不误拦。
     """
     if not target:
         return False
-    p = Path(target)
+    clean_t = target.strip("\"'`")
+    if len(clean_t) > 2 and clean_t[0] in ("r", "u") and clean_t[1] in ("'", '"'):
+        clean_t = clean_t[2:].strip("'\"")
+    if not clean_t:
+        return False
+    p = Path(clean_t).expanduser()
     if not p.is_absolute():
         p = cwd / p
     try:
         rp = p.resolve()
-        rc = cwd.resolve()
     except Exception:
-        rp, rc = p, cwd
-    parts = list(rp.parts)
-    if "archive" in parts:
+        rp = p
+    if "archive" in rp.parts:
         return False
+    has_wildcard = "*" in rp.name or "?" in rp.name
+    if not has_wildcard and not _is_protected_basename(rp.name):
+        return False
+
+    # 1) 直接位于 agile-docs/ 目录下的保护文件（路径段本身即强信号）
+    if rp.parent.name == DOCS_DIR and not has_wildcard:
+        return True
+    # 2) 位于磁盘真实敏捷中枢 sprints/ 子树下的保护文件
+    hub = _find_hub_root_for_path(rp)
+    if hub is not None:
+        for sprint_base in (hub / "sprints", hub / DOCS_DIR / "sprints"):
+            try:
+                rp.relative_to(sprint_base)
+                return True
+            except ValueError:
+                continue
+    # 3) 裸保护文件名重定向（cwd 为中枢根或 agile-docs 目录时）
     try:
-        rp.relative_to(rc)
-        in_project = True
+        if rp.parent == cwd.resolve() and rp.name in PROTECTED_BASENAMES:
+            return (cwd / DOCS_DIR).is_dir() or cwd.name == DOCS_DIR
+    except Exception:
+        pass
+    return False
+
+
+def _find_redirection_targets(seg: str) -> list[str]:
+    """解析 shell 命令里引号外的 > / >> 文件重定向目标（忽略引号内 > 与 2>&1 等描述符重定向）。"""
+    targets: list[str] = []
+    quote: str | None = None
+    escaped = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            i += 1
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == ">":
+            j = i + 1
+            while j < n and seg[j] == ">":
+                j += 1
+            while j < n and seg[j] in (" ", "\t"):
+                j += 1
+            # 2>&1 / >&2 属于文件描述符复制，不是文件目标
+            if j < n and seg[j] == "&":
+                i = j + 1
+                continue
+            if j < n and seg[j] in ("'", '"'):
+                q = seg[j]
+                k = j + 1
+                while k < n and seg[k] != q:
+                    k += 1
+                targets.append(seg[j + 1 : k])
+                i = k + 1
+            else:
+                k = j
+                while k < n and seg[k] not in (" ", "\t", "&", "|", ";", "<", "\n"):
+                    k += 1
+                if k > j:
+                    targets.append(seg[j:k])
+                i = k
+            continue
+        i += 1
+    return targets
+
+
+def _tee_protected_target(seg: str, cwd: Path) -> str | None:
+    try:
+        toks = [a[1:-1] if len(a) >= 2 and a[0] == a[-1] and a[0] in "\"'" else a for a in shlex.split(seg, posix=False)]
     except ValueError:
-        in_project = False
-    in_active_dir = ("sprints" in parts) or (DOCS_DIR in parts) or rp.parent == rc
-    return in_project and in_active_dir and _is_protected_basename(p.name)
+        toks = seg.split()
+    for idx, tok in enumerate(toks):
+        if tok.lower() == "tee" or tok.lower().endswith("/tee"):
+            for nxt in toks[idx + 1 :]:
+                if not nxt.startswith("-"):
+                    if _is_active_protected_target(nxt, cwd):
+                        return nxt
+    return None
+
+
+def _mentions_agile_protected_path(seg: str, cwd: Path) -> bool:
+    for tok in _tokenize_loose(seg):
+        if _is_active_protected_target(tok, cwd):
+            return True
+    return False
 
 
 def _has_code_write_call(text: str) -> bool:
@@ -3945,13 +4128,11 @@ def _script_line_writes_protected(line: str) -> bool:
 
 
 def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
-    if _segment_is_official_agile(seg):
-        return None
     seg_low = seg.lower()
     seg_unq = _strip_quoted_strings(seg)
     seg_unq_low = seg_unq.lower()
 
-    # 0) git checkout / git restore 直接覆盖受保护文件工作区改动（只读 --staged 放行）
+    # 0) git checkout / git restore 直接覆盖受保护文件工作区改动（--staged 放行；官方白名单不豁免）
     git_toks = _tokenize_loose(seg)
     cmd_head = git_toks[0].rsplit("/", 1)[-1].lower() if git_toks else ""
     if cmd_head == "git" and len(git_toks) >= 2 and git_toks[1] in ("checkout", "restore"):
@@ -3962,19 +4143,31 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
                     continue
                 clean_t = tok.strip("\"'`").rstrip("/\\")
                 base_t = clean_t.replace("\\", "/").rsplit("/", 1)[-1]
-                if _is_protected_basename(base_t) or base_t in ("sprints", DOCS_DIR):
+                dir_p = Path(clean_t) if os.path.isabs(clean_t) else (cwd / clean_t)
+                is_hub_dir = base_t in ("sprints", DOCS_DIR) and (dir_p.parent / DOCS_DIR).is_dir()
+                if _is_active_protected_target(clean_t, cwd) or is_hub_dir:
                     return f"git {git_toks[1]} 会直接覆盖受保护文件「{clean_t}」的工作区内容"
-    # PowerShell Remove-Item / del / rm 删除受保护文件
-    if _mentions_protected_filename(seg):
-        stripped_redir = seg_unq.replace("2>&1", "")
-        has_redir = ">" in stripped_redir
-        has_tee = " tee " in f" {seg_unq_low} " or seg_unq_low.strip().startswith("tee ")
+
+    # 1) 真实 shell 重定向 / tee 目标是受保护文件：即便前面是官方子命令也绝不放行
+    for rt in _find_redirection_targets(seg):
+        if _is_active_protected_target(rt, cwd):
+            return f"重定向将直接覆盖受保护文件 {rt}"
+    tee_t = _tee_protected_target(seg, cwd)
+    if tee_t:
+        return f"tee 将直接覆盖受保护文件 {tee_t}"
+
+    # 2) 官方受控子命令本身：豁免内部文件写入与外部脚本扫描（上面两类直接覆盖已拦截）
+    if _segment_is_official_agile(seg):
+        return None
+
+    # 3) 非官方命令的写入动词 / 内联代码写入：须指向敏捷保护文件（防非敏捷目录同名文件误伤）
+    if _mentions_agile_protected_path(seg, cwd) or (_mentions_protected_filename(seg) and ((cwd / DOCS_DIR).is_dir() or cwd.name == DOCS_DIR)):
         has_shell_verb = any(v in seg_unq_low for v in SHELL_WRITE_VERBS)
         has_inline_c = ("-c " in seg or "-c\t" in seg) and any(
             t in seg_low for t in ("python", "py ", "py\t", "node")
         )
         has_inline_write = has_inline_c and _has_code_write_call(seg)
-        if has_redir or has_tee or has_shell_verb or has_inline_write:
+        if has_shell_verb or has_inline_write:
             return "命令直接写入受保护文件"
 
     # cp / mv / rm 按源与目标路径精确区分（posix=False 保留 Windows 反斜杠，再剥外层引号）
@@ -3990,19 +4183,17 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
         pos_args = [a for a in argv_seg[1:] if not a.startswith("-")]
         if cmd0 in ("cp", "copy-item") and len(pos_args) >= 2:
             dst = pos_args[-1]
-            # 目标是目录时跳过（cp 到目录内同名文件仅在目录为活跃目录时才拦）
             if _is_active_protected_target(dst, cwd):
                 return f"cp 将覆盖活跃受保护文件 {dst}（只读备份到其他目录不受限）"
         elif cmd0 in ("mv", "move-item") and len(pos_args) >= 2:
             dst = pos_args[-1]
             dst_parts = Path(dst).parts
             is_archive_move = "archive" in dst_parts or "archive" in Path(dst).parent.name
-            src_active = _is_active_protected_target(pos_args[0], cwd) or _is_protected_basename(Path(pos_args[0]).name)
             if is_archive_move:
                 pass  # 归档搬移（如 mv sprints/sprint-*.json sprints/archive/）不改动内容，放行
             elif _is_active_protected_target(dst, cwd):
                 return f"mv 将覆盖活跃受保护文件 {dst}"
-            elif src_active and _is_protected_basename(Path(pos_args[0]).name):
+            elif _is_active_protected_target(pos_args[0], cwd):
                 return f"mv 将移走活跃受保护文件 {pos_args[0]}（归档请移入 archive/ 目录）"
         elif cmd0 in ("rm", "del", "remove-item"):
             for a in pos_args:
@@ -4086,10 +4277,12 @@ def hook_pre_bash() -> None:
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
     if not command.strip():
         return
-    root = payload_root(payload)
-    if not (root / DOCS_DIR).is_dir():
-        return  # 未启用敏捷流程的项目完全不干预
-    cwd = root
+    cwd = payload_root(payload)
+    # 不再要求会话 cwd 下直接存在 agile-docs（跨仓执行 cwd 在外部代码仓/中枢子目录时同样要防直写中枢文件）；
+    # 非敏捷项目的普通同名文件由 _is_active_protected_target 精确排除。
+    hub_root = hub_root_for_file(cwd / "sprints", cwd) if not (cwd / DOCS_DIR).is_dir() else cwd
+    if not (hub_root / DOCS_DIR).is_dir():
+        hub_root = cwd
     for seg in _split_shell_segments(command):
         seg = seg.strip()
         if not seg:
@@ -4100,8 +4293,8 @@ def hook_pre_bash() -> None:
             emit_block(
                 f"[agile] {reason}（Bash 直写会绕过 Write/Edit 后的校验）。\n"
                 f"请改用受控方式：\n"
-                f"  · 改 Backlog / decisions：py -3 \"{plugin_scripts}\" backlog-patch --input <ops.json> --root \"{root}\"\n"
-                f"  · 生成 Sprint 与任务卡：py -3 \"{plugin_scripts}\" sprint-render --input <spec.json> --root \"{root}\"\n"
+                f"  · 改 Backlog / decisions：py -3 \"{plugin_scripts}\" backlog-patch --input <ops.json> --root \"{hub_root}\"\n"
+                f"  · 生成 Sprint 与任务卡：py -3 \"{plugin_scripts}\" sprint-render --input <spec.json> --root \"{hub_root}\"\n"
                 f"  · 写回执（*.receipt.json）请用 Write 工具直写以触发写后校验；只读检查请用 `check` 或 Read 工具。"
             )
             return
