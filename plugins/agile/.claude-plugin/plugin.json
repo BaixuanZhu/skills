@@ -1,6 +1,6 @@
 {
   "name": "agile",
-  "version": "7.2.0",
+  "version": "7.2.2",
   "description": "敏捷开发套件（4 技能合一）：入口路由 + 战略层（愿景/架构/ADR/可选 UI 术语）+ 产品待办 + Sprint 规划与多仓四块任务卡/回执闭环。Sprint 状态/清单/多仓承接以 JSON manifest 为唯一真源（Markdown 为只读视图），状态枚举统一英文规范值（兼容中文旧值读取）。附带四个 hook 与受控子命令 adr-active / drift / close / sprint-render / sprint-set-status / backlog-patch。",
   "author": {
     "name": "BaixuanZhu",

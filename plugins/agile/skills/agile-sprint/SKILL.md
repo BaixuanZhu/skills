@@ -5,7 +5,7 @@ displayName: Sprint规划
 description: |
   当用户说"开 Sprint""规划迭代""分发任务卡""回执验收""关闭 Sprint"或 using-agile 路由到此，且 backlog.json 已有「待开发」条目时触发。
 agent_created: true
-version: 7.2.0
+version: 7.2.1
 dependencies:
   - skill: using-agile
     reason: 提供 DOD.md 模板、门禁协议与接口契约
@@ -55,7 +55,7 @@ dependencies:
 
 ### 环节 A：规划与分发
 
-在 `sprints/` 下由 `sprint-render` 生成 `sprint-{序号:03d}-{日期}.json`（manifest，机器真源）与同名 `.md`（人读视图）。**受控落盘入口（必须）**：先把干净的结构化 JSON 写入临时输入文件（`spec.json`），再跑 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 manifest JSON、Sprint `.md` 视图与各卡 prompt（`sprints/handoffs/prompts/` 下，与 manifest `blocks` 逐字一致）——`✗` 手写或经 Bash/Python 脚本直接改写 `sprint-*.json` / `sprint-*.md`（会被 PreToolUse 钩子拦截，且手改 `.md` 不影响机器判断） → `✓` 状态（`status`）、任务清单（`items`）与多仓承接（`assignments`）全部来自 JSON，任务清单由脚本从 `backlog.json` 自动拼装。状态规范值统一用英文 `planned`/`closed`（兼容读入旧值 `规划完成`/`已关闭`）。
+在 `sprints/` 下由 `sprint-render` 生成 `sprint-{序号:03d}-{日期}.json`（manifest，机器真源）与同名 `.md`（纯计划与任务卡视图，不含状态字段）。**受控落盘入口（必须）**：先把干净的结构化 JSON 写入临时输入文件（`spec.json`），再跑 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 manifest JSON、Sprint `.md` 视图与各卡 prompt（`sprints/handoffs/prompts/` 下，与 manifest `blocks` 逐字一致）——`✗` 手写或经 Bash/Python 脚本直接改写 `sprint-*.json` / `sprint-*.md`（会被 PreToolUse 钩子拦截，且手改 `.md` 不影响机器判断） → `✓` 状态（`status`）、任务清单（`items`）与多仓承接（`assignments`）全部来自 JSON，任务清单由脚本从 `backlog.json` 自动拼装。状态规范值统一用英文 `planned`/`closed`（兼容读入旧值 `规划完成`/`已关闭`）。
 
 - **单仓（$N = 1$，无 `repos.json` 或仅 1 仓）**：
   - 不建回执目录。
@@ -80,7 +80,7 @@ dependencies:
 
 ### 环节 C：关闭
 
-1. **改 manifest 状态并同步视图（不手改 `.md`）**：跑 `agile.py sprint-set-status <序号或主名> closed --root <中枢根> --result "<.done.json 路径或 人工确认>"`。脚本会把 manifest `status` 写为 `closed` 并自动重新生成 `.md` 视图的 `- 状态:` 与 `- 执行结果:` 行（`✗` 用 Edit 手改 `.md` 状态行——有 manifest 时机器根本不读它）。
+1. **改 manifest 状态（只写 JSON，不动 `.md`）**：跑 `agile.py sprint-set-status <序号或主名> closed --root <中枢根> --result "<.done.json 路径或 人工确认>"`。脚本只原子更新 manifest 里的 `status="closed"` 与 `execution_result`，`.md` 视图（本身不含状态字段）与 prompts 一个字节都不重写（`✗` 不要 Edit 手改 `.md` 添加或修改状态行）。
 3. **统计快照重算**：跑 `agile.py stats`，输出附进「变更记录」段（条目数 + `S`/`M`/`L` 分布，禁止在旧数字上增量加减）。
 4. **发布路由**：提示核对 `agile-docs/releases.json`，问用户"本 Sprint 完成条目是否并入 release 或明确不发布"——**只路由 `agile-backlog` 发布管理入口，不写 `releases.json`**（见 `agile-backlog/references/release-rules.md`）。
 5. **归档路由（本技能不碰）**：提示下一步交由 `agile-backlog` 阶段 4 闭环——依据 `.done.json` 同步 `backlog.json` → 处理 `feedback` → 重命名 `.done.processed.json` → 将 Sprint 同名 `.json` manifest、`.md`、`.done.processed.json`、`sprints/receipts/{序号:03d}/` 与 `sprints/handoffs/`（如有）移入 `sprints/archive/`、`sprints/archive/receipts/{序号:03d}/` 及 `sprints/archive/handoffs/`（`.json` 与 `.md` 必须一起移走，避免归档后 manifest 仍被当作活跃 Sprint）。

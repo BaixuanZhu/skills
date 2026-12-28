@@ -1597,20 +1597,17 @@ def render_manifest_md(manifest: dict, sprints_rel: str) -> str:
     scale_text = f"共 {len(order_items)} 条（S={size_counts['S']} / M={size_counts['M']} / L={size_counts['L']}）"
     is_multi = bool(manifest.get("is_multi"))
     stem = manifest["stem"]
-    execution_result = str(manifest.get("execution_result") or "").strip() or (
-        "待回填（多仓由 agile.py close 汇总回执生成）" if is_multi else "待回填（单仓写 .done.json）"
-    )
     lines = [
         f"# Sprint: {manifest.get('theme') or 'Sprint 迭代计划'}",
         "",
         f"- 文件名: {stem}",
-        f"- 状态: {manifest['status']}",
         f"- 周期: {manifest.get('period') or ''}",
         f"- 目标: {manifest.get('goal') or '见任务卡'}",
         f"- 规模: {scale_text}",
         '- 来源: agile-docs/backlog.json（status == "todo" 且 confirmed == true）',
         f"- 消费方: {'多仓：分发简表 + 按仓四块任务卡' if is_multi else '单仓：本文件 + 四块任务卡'}",
-        f"- 执行结果: {execution_result}",
+        "",
+        "> 状态、执行结果与多仓承接元数据只维护在同名 `.json` manifest 中；本文件仅展示计划与任务卡内容，不随状态流转改写。",
         "",
         "## 任务清单",
         "",
@@ -3176,8 +3173,9 @@ def cli_sprint_set_status(args: list[str]) -> int:
     manifest["status"] = status_norm
     if result_text is not None:
         manifest["execution_result"] = result_text
-    _sprint_path, _prompts = write_sprint_manifest_views(manifest, mpath, root)
-    return _emit_json_result(True, manifest=str(mpath), stem=manifest["stem"], status=status_norm)
+    # 状态只在 JSON 维护：仅原子重写 manifest，不动 .md 视图与 prompt 文件
+    atomic_write_text(mpath, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    return _emit_json_result(True, manifest=str(mpath), stem=manifest["stem"], status=status_norm, md_untouched=True)
 
 
 # backlog-patch：detail 代码标识符检测（零正则、只作用于本次改动的条目）
@@ -3587,7 +3585,7 @@ USAGE = """agile.py —— Backlog 校验、统计、ADR 视图、漂移检测�
              （有「多仓分发与回执」简表时：跨仓条目须所有应承接仓回执 items 覆盖，否则拒绝 close，--move 可顺延）
   sprint-render --input <spec.json> [--root 中枢根]      受控生成 Sprint manifest(.json) + MD 视图 + prompts（同源逐字一致）
   sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]
-                                                       只改 manifest JSON 状态并重新生成 MD 视图（无需手改 .md）
+                                                       只改 manifest JSON 的 status/execution_result（完全不改写 .md）
   backlog-patch --input <ops.json> [--root 中枢根]      受控增改 backlog.json / decisions.json（校验 refs/detail/ID 回显，先校验后落盘）
 
   hook-post-write                                      hook 入口：写完文件后校验（decision:block = 需要模型处理）

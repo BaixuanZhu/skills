@@ -9,8 +9,9 @@ sprint_file:
   location: "sprints/"
   archive: "sprints/archive/"
   # 机器真源说明（v7.2+）：由 sprint-render 创建的 Sprint 必有同名 `<stem>.json` manifest；
-  # check / close / 阶段检测 / 跨仓承接核对只读 manifest（JSON），不再解析 .md 的头部状态、清单或简表。
-  # .md 只是由 manifest 渲染出的只读视图（手改不影响机器判断，PostToolUse 会提醒重新渲染）。
+  # check / close / 阶段检测 / 跨仓承接核对只读 manifest（JSON），不解析 .md 的状态、清单或简表。
+  # .md 模板不含 `- 状态:` 与 `- 执行结果:` 字段：状态/执行结果只在 manifest JSON 维护，
+  # 状态流转（sprint-set-status / close）完全不改写 .md 与 prompts（.md 仅在计划或卡内容变更时由 sprint-render 重建）。
   # 关闭且闭环完成后，Sprint manifest(.json) + .md + .done.processed.json + sprints/receipts/{序号:03d}/ + sprints/handoffs/（如有）一并移入 sprints/archive/
   # （回执落在 sprints/archive/receipts/{序号:03d}/，交接文档落在 sprints/archive/handoffs/）。sprints/ 只留未闭环文件；状态检测与每轮扫描不进 archive/。
   sections:
@@ -36,7 +37,7 @@ sprint_file:
     key: "状态"
     values: ["planned", "closed"]
     aliases: ["规划完成", "已关闭"]
-    on_unknown: "有 manifest 时机器只看 manifest.status（不读 .md 状态行）；仅无 manifest 的存量 .md 缺状态行或不在枚举内时按「进行中」保守处理、check 报错"
+    on_unknown: "有 manifest 时 .md 不写状态字段、机器只看 manifest.status；仅无 manifest 的存量 .md 缺状态行或不在枚举内时按「进行中」保守处理、check 报错"
 
 # Sprint JSON manifest：机器校验、状态流转与跨仓承接的唯一真源（v7.2+，由 sprint-render / sprint-set-status 写入）
 manifest:
@@ -50,11 +51,12 @@ manifest:
     items: "数组：{id, size, title}，任务清单与尺码对账的唯一来源"
     assignments: "数组：{repo, items, dep, receipt}，多仓承接关系与回执路径的唯一来源"
     blocks: "对象：{单元名: 卡正文 Markdown}；prompts/<stem>-<unit>.md 与其逐字一致，改 MD 无法破坏一致性"
-    is_multi / theme / period / goal / execution_result: "渲染 .md 视图所需的元信息"
-    md_sha256: "渲染产物 SHA-256 摘要"
+    is_multi / theme / period / goal: "渲染静态 .md 视图所需的计划信息"
+    execution_result: "执行结果来源（由 sprint-set-status --result 写入；只存 JSON，不写进 .md）"
+    md_sha256: "渲染产物 SHA-256 摘要（状态流转不改写 .md，故该摘要在关轮后保持不变）"
   write_commands:
     render: "agile.py sprint-render --input <spec.json> [--root 中枢根]（--input 或 stdin 传 JSON；落盘同时写 .json manifest + .md 视图 + prompts；overwrite:true 未显式传 status 时继承原 manifest.status）"
-    set_status: "agile.py sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]（改状态唯一推荐入口，自动同步重渲染 .md）"
+    set_status: "agile.py sprint-set-status <序号或主名> <planned|closed> [--root 中枢根] [--result 说明]（改状态唯一推荐入口：只原子写 manifest JSON 的 status / execution_result，完全不触碰 .md 与 prompts）"
   protection: "PreToolUse(Bash) 拦截脚本/重定向直写 manifest；PostToolUse(Write|Edit) 拦截不合规 manifest 内容"
 
 # 执行结果回传：单仓由执行 Agent 写入；多仓关轮时由中枢 agile.py close 汇总生成

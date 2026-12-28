@@ -17,17 +17,19 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 
 ## 二、Sprint 文件模板
 
+> 注：下模板仅为 `sprint-render` 生成的 `.md` 视图示意——**不含 `- 状态:` 与 `- 执行结果:` 字段**（状态与执行结果只存在同名 `.json` manifest 里，关轮不改写本 `.md`）。
+
 ```markdown
 # Sprint: {主题中文描述}
 
 - 文件名: sprint-{序号:03d}-{日期}
-- 状态: planned
 - 周期: {YYYY-MM-DD} ~ {YYYY-MM-DD}
 - 目标: {一句 Sprint 目标}
 - 规模: 共 {X} 条（S={a} / M={b} / L={c}）
 - 来源: agile-docs/backlog.json（status == "todo" 且 confirmed == true，按 priority 排序）
 - 消费方: {单仓：本文件 + 四块任务卡；多仓：分发简表 + 按仓四块任务卡}
-- 执行结果: 待回填（单仓写 .done.json；多仓由 agile.py close 汇总回执生成）
+
+> 状态、执行结果与多仓承接元数据只维护在同名 `.json` manifest 中；本文件仅展示计划与任务卡内容，不随状态流转改写。
 
 ## 任务清单
 
@@ -89,7 +91,7 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 - [ ] 已跑 `agile.py check [中枢根]` 且无阻断错误
 - [ ] `agile-docs/DOD.md` 纯产品/发布级门禁全部通过
 - [ ] 统计快照已重算（`agile.py stats` 输出附在「变更记录」段，含条目数与 `S`/`M`/`L`）
-- [ ] 已运行 `sprint-set-status` 将 manifest `status` 改为 `closed` 并写入执行结果来源（不手改 `.md`）
+- [ ] 已运行 `sprint-set-status` 将 manifest `status` 改为 `closed` 并写入 `execution_result`（只改 JSON，`.md` 保持原样）
 
 ## 条目状态建议（环节 B DoD 关闭时追加，规划时不写）
 

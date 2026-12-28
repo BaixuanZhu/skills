@@ -186,7 +186,9 @@ class AgileV71ControlsTests(unittest.TestCase):
         sprint_text = sprint_path.read_text(encoding="utf-8")
         self.assertIn("{accountId}", sprint_text)
         self.assertIn("`GET /client-api/state`", sprint_text)
-        self.assertEqual(self.agile.parse_sprint_meta(sprint_text).get("状态"), "planned")
+        manifest = json.loads(sprint_path.with_suffix(".json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["status"], "planned")
+        self.assertNotIn("- 状态:", sprint_text)
         sliced = self.agile.slice_sprint_card_prompts(sprint_text)
         self.assertEqual(set(sliced), {"api-server", "web-app"})
         for unit, body in sliced.items():

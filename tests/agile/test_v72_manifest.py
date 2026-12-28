@@ -104,6 +104,9 @@ class AgileV72ManifestTests(unittest.TestCase):
         self.assertEqual([it["id"] for it in manifest["items"]], ["F-101", "T-201"])
         self.assertEqual(len(manifest["assignments"]), 3)
         self.assertTrue(mdp.exists())
+        md_text = mdp.read_text(encoding="utf-8")
+        self.assertNotIn("- 状态:", md_text)
+        self.assertNotIn("- 执行结果:", md_text)
         for unit, block in manifest["blocks"].items():
             prompt = sprints / "handoffs" / "prompts" / f"sprint-018-20261228-{unit}.md"
             self.assertEqual(prompt.read_text(encoding="utf-8"), block)
@@ -166,12 +169,18 @@ class AgileV72ManifestTests(unittest.TestCase):
     # ── 4. sprint-set-status 只改 JSON 并重生成视图；坏状态拦截 ─────────────
     def test_sprint_set_status_updates_manifest_and_rerenders_view(self):
         root, _sprints, mpath, mdp = self.seed_rendered_sprint()
+        md_before = mdp.read_bytes()
+        md_mtime = mdp.stat().st_mtime_ns
         rc, out = self.run_py(["sprint-set-status", "18", "closed", "--root", str(root), "--result", "sprint-018-20261228.done.json"])
         self.assertEqual(rc, 0, out)
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
         self.assertEqual(manifest["status"], "closed")
-        self.assertIn("- 状态: closed", mdp.read_text(encoding="utf-8"))
-        self.assertIn("- 执行结果: sprint-018-20261228.done.json", mdp.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["execution_result"], "sprint-018-20261228.done.json")
+        # 状态只在 JSON 维护：.md 内容与 mtime 完全不变，视图无漂移（PostToolUse 静默）
+        self.assertEqual(mdp.read_bytes(), md_before)
+        self.assertEqual(mdp.stat().st_mtime_ns, md_mtime)
+        _rc_h, out_h = self.run_py(["hook-post-write"], {"cwd": str(root), "tool_input": {"file_path": str(mdp)}})
+        self.assertEqual(out_h.strip(), "")
         # detect_stage 在无 backfill 时：无 active Sprint 且 backlog 有 todo → "sprint"
         self.assertEqual(self.agile.detect_stage(root), "sprint")
 
