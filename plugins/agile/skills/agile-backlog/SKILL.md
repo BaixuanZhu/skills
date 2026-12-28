@@ -167,8 +167,8 @@ dependencies:
    - `reason` → 已由 `agile-sprint` 在关闭环节展示，此处无需处理
    - `issue` → **按实际性质分类**（`B-`/`C-`/`F-`/`T-`）；缺陷类先过 Bug 分流闸门（`references/backlog-rules.md §一`），优先序按正常 MoSCoW / 依赖排定，经用户确认后新增进 `backlog.json`（标注来源）
    - `decision` → 停下请用户裁决，写入 `decisions.json`（字段见 `references/decision-rules.md`）；`outcome` 为 `做` / `替代` 且需交付时再建条目
-3. 将 `.done.json` 重命名为 `.done.processed.json`（**必须排在第 1 步同步之后**，避免假闭环）。
-4. **归档**：把 `.done.processed.json`、对应 Sprint **同名 `.json` manifest（如有，必须与 `.md` 一起移走）** 与 Sprint `.md` 移入 `sprints/archive/`；**若存在 `sprints/receipts/{序号:03d}/`，一并移入 `sprints/archive/receipts/{序号:03d}/`；若存在 `sprints/handoffs/` 对应交接文档，一并移入 `sprints/archive/handoffs/`**（目录不存在则创建）。`sprints/` 只留未闭环文件。
+3. 将 `.done.json` 重命名为 `.done.processed.json`（**必须排在第 1 步同步之后**，避免假闭环）。原地改名如 `mv sprints/<主名>.done.json sprints/<主名>.done.processed.json` 钩子会直接放行；`.done.processed.json` 不被识别为 Sprint manifest，留在 `sprints/` 不会触发 `check` 报错或制造“幽灵活跃 Sprint”。也可跳过本步原地改名，在第 4 步归档时一步执行 `mv sprints/<主名>.done.json sprints/archive/<主名>.done.processed.json`。
+4. **归档**：先确认 manifest 状态已 `closed`（未关先由 `agile-sprint` 跑 `sprint-set-status`），再把 `.done.processed.json`、对应 Sprint **同名 `.json` manifest（如有，必须与 `.md` 一起移走）** 与 Sprint `.md` 用 `mv` 移入 `sprints/archive/`（移入 `archive/` 的 `mv` 钩子放行）；**若存在 `sprints/receipts/{序号:03d}/`，一并移入 `sprints/archive/receipts/{序号:03d}/`；若存在 `sprints/handoffs/` 对应交接文档，一并移入 `sprints/archive/handoffs/`**（目录不存在则创建）。`sprints/` 只留未闭环文件。
 5. 完成后停下，报告同步结果 + 反馈处理结果。
 
 ### 长期待办复核（独立入口）

@@ -57,7 +57,7 @@ python <插件根>/scripts/agile.py close [Sprint主名] [中枢根] [--move ID]
 python <插件根>/scripts/agile.py check [中枢根]
 ```
 
-- **回执语义**：6 必填（`sprint` / `repo` / `items` / `result` / `summary` / `changed_files`）+ 3 可选（`checks` / `contract_changed` / `feedback`）。执行者自报 `completed` 不等于验收，验收仍须人工或授权验收者核对 `checks` 与 `changed_files`；`contract_changed` **仅通知下游仓库核对**，绝不自动作废无关单元回执。
+- **回执语义**：6 必填（`sprint` / `repo` / `items` / `result` / `summary` / `changed_files`）+ 3 可选（`checks` / `contract_changed` / `feedback`）。执行者自报 `completed` 不等于验收，验收仍须人工或授权验收者核对 `checks` 与 `changed_files`；`contract_changed` **仅通知下游仓库核对**，绝不自动作废无关单元回执。顶层 `result` 作用于 `items` 内全部 ID：同仓部分完成部分顺延时，单卡回执 `completed` 只列已完成 ID 并由 `close --move` 顺延其余项（或拆 `{repo}-1`/`{repo}-2` 各交回执），不要用单份 `partial` 只列未完成项。
 - **只读漂移巡检**：`agile.py drift` 只读访问 `repos.json` 已登记本地仓库，默认纯本地 `git log --no-merges --stat <last_sha>..<target>`（不带 `--fetch` 不联网）。Agent 按三档分诊：
   - 🟢 内部实现变更（测试 / 重构 / 未越边界修复）→ 仅需 `--mark` 推进基线；
   - 🟡 契约或范围微调 → 提示人工核对受影响文档与下游仓库；

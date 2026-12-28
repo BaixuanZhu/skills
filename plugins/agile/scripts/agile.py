@@ -25,6 +25,7 @@
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -1497,6 +1498,7 @@ def is_sprint_manifest_name(name: str) -> bool:
         name.startswith("sprint-")
         and name.endswith(".json")
         and not name.endswith(DONE_SUFFIX)
+        and not name.endswith(DONE_PROCESSED_SUFFIX)
         and not name.endswith(".receipt.json")
     )
 
@@ -3061,6 +3063,10 @@ def _render_card_block(unit: str, card: dict, receipt_abs: Path) -> str:
         lines.append(f"   - {line}")
     lines.append("4. **契约与红线**（以下路径均位于**规划中枢**，不是当前执行代码仓）：")
     lines.append(f"   - 回执路径：`{receipt_abs}`（多仓写入此路径；**禁止写进执行代码仓**）")
+    lines.append(
+        "   - 回执口径：顶层 `result` 作用于 `items` 内每个 ID。部分完成时：`items` 只列已完成 ID + `result: \"completed\"` "
+        "并由 close `--move` 顺延其余项，或按 `{repo}-1`/`{repo}-2` 拆卡各交回执（勿用 `partial` 只列未完成项，否则已完成项会被一并顺延）"
+    )
     for line in extra_contract:
         lines.append(f"   - {line}")
     lines.append(
@@ -3214,76 +3220,76 @@ def cli_sprint_render(args: list[str]) -> int:
             return full, rel
         return receipt_dir / default_name, f"{receipt_rel_prefix}{default_name}"
 
-    if is_multi:
-        raw_brief = spec.get("brief_rows")
-        # 先按卡粒度建立 assignment（items 取卡内 items，可被 brief_rows 覆盖 items 子集/dep）
-        if isinstance(raw_brief, list) and raw_brief:
-            used_brief_rows: set[int] = set()
-            # 校验 brief_rows 行合法性 + 预先登记自定义 receipt 到对应 unit（若有显式 unit 字段）
-            parsed_brief: list[tuple[int, str, list, str, str, str]] = []
-            for b_idx, entry in enumerate(raw_brief):
-                if not isinstance(entry, dict):
-                    continue
-                brepo = str(entry.get("repo") or "").strip()
-                raw_bids = entry.get("items")
-                if isinstance(raw_bids, str):
-                    raw_bids = [tok for tok in raw_bids.replace("，", ",").split(",") if tok.strip()]
-                bids = [str(x).strip() for x in (raw_bids or []) if str(x).strip()]
-                bdep = str(entry.get("dep") or "—")
-                breceipt = str(entry.get("receipt") or "").strip()
-                bunit = str(entry.get("unit") or "").strip()
-                if not is_repo_id(brepo):
-                    errors.append(f"brief_rows 仓库 ID「{brepo}」不合规")
-                elif known_repos is not None and brepo not in known_repos:
-                    errors.append(f"brief_rows 仓库「{brepo}」未在 repos.json 注册")
-                if any(not is_item_id(x) for x in bids):
-                    errors.append(f"brief_rows 仓库 {brepo} 的 items 含非法条目 ID：{bids}")
-                parsed_brief.append((b_idx, brepo, bids, bdep, breceipt, bunit))
-            for b_idx, brepo, bids, bdep, breceipt, bunit in parsed_brief:
-                if errors:
-                    break
-                matched_unit = ""
-                if bunit and bunit in card_by_unit:
-                    matched_unit = bunit
-                else:
-                    same_repo_units = [u for u, r, _c in rendered_cards if r == brepo]
-                    if len(same_repo_units) == 1 and (not bunit or bunit == brepo):
-                        matched_unit = same_repo_units[0]
-                    elif bunit and bunit not in card_by_unit:
-                        errors.append(f"brief_rows 指定的 unit「{bunit}」在 cards 中不存在")
-                if breceipt and matched_unit:
-                    full_rc, rel_rc = _to_rel_rc(breceipt, Path(breceipt).name)
-                    unit_rc_abs[matched_unit] = full_rc
-                    unit_rc_rel[matched_unit] = rel_rc
-                    used_brief_rows.add(b_idx)
+    # 无论单卡还是多卡都按卡写入 assignments（保证 close 归属/覆盖核对与 receipt 定位同源一致）；
+    # .md 是否渲染「多仓分发与回执」简表仍由 is_multi 控制，单卡 .md 版式不变。
+    raw_brief = spec.get("brief_rows")
+    if isinstance(raw_brief, list) and raw_brief:
+        used_brief_rows: set[int] = set()
+        # 校验 brief_rows 行合法性 + 预先登记自定义 receipt 到对应 unit（若有显式 unit 字段）
+        parsed_brief: list[tuple[int, str, list, str, str, str]] = []
+        for b_idx, entry in enumerate(raw_brief):
+            if not isinstance(entry, dict):
+                continue
+            brepo = str(entry.get("repo") or "").strip()
+            raw_bids = entry.get("items")
+            if isinstance(raw_bids, str):
+                raw_bids = [tok for tok in raw_bids.replace("，", ",").split(",") if tok.strip()]
+            bids = [str(x).strip() for x in (raw_bids or []) if str(x).strip()]
+            bdep = str(entry.get("dep") or "—")
+            breceipt = str(entry.get("receipt") or "").strip()
+            bunit = str(entry.get("unit") or "").strip()
+            if not is_repo_id(brepo):
+                errors.append(f"brief_rows 仓库 ID「{brepo}」不合规")
+            elif known_repos is not None and brepo not in known_repos:
+                errors.append(f"brief_rows 仓库「{brepo}」未在 repos.json 注册")
+            if any(not is_item_id(x) for x in bids):
+                errors.append(f"brief_rows 仓库 {brepo} 的 items 含非法条目 ID：{bids}")
+            parsed_brief.append((b_idx, brepo, bids, bdep, breceipt, bunit))
+        for b_idx, brepo, bids, bdep, breceipt, bunit in parsed_brief:
             if errors:
-                return _emit_json_result(False, errors=errors)
-            # 每张卡生成一条 assignment；items 若被 brief_rows 精简到该卡对应子集则使用之
-            for unit, repo_id, card in rendered_cards:
-                c_items = list(card["items"])
-                for b_idx, brepo, bids, _bdep, _breceipt, bunit in parsed_brief:
-                    if b_idx in used_brief_rows and bunit == unit:
-                        subset = [x for x in bids if x in card["items"]] or bids
-                        c_items = subset
-                dep_val = str(card.get("dep") or "—")
-                for _b_idx, brepo, _bids, bdep, _breceipt, bunit in parsed_brief:
-                    if (bunit == unit) or (not bunit and brepo == repo_id):
-                        dep_val = bdep
-                        break
-                assignments.append(
-                    {"repo": repo_id, "unit": unit, "items": c_items, "dep": dep_val, "receipt": unit_rc_rel[unit]}
-                )
-        else:
-            for unit, repo_id, card in rendered_cards:
-                assignments.append(
-                    {
-                        "repo": repo_id,
-                        "unit": unit,
-                        "items": list(card["items"]),
-                        "dep": str(card.get("dep") or "—"),
-                        "receipt": unit_rc_rel[unit],
-                    }
-                )
+                break
+            matched_unit = ""
+            if bunit and bunit in card_by_unit:
+                matched_unit = bunit
+            else:
+                same_repo_units = [u for u, r, _c in rendered_cards if r == brepo]
+                if len(same_repo_units) == 1 and (not bunit or bunit == brepo):
+                    matched_unit = same_repo_units[0]
+                elif bunit and bunit not in card_by_unit:
+                    errors.append(f"brief_rows 指定的 unit「{bunit}」在 cards 中不存在")
+            if breceipt and matched_unit:
+                full_rc, rel_rc = _to_rel_rc(breceipt, Path(breceipt).name)
+                unit_rc_abs[matched_unit] = full_rc
+                unit_rc_rel[matched_unit] = rel_rc
+                used_brief_rows.add(b_idx)
+        if errors:
+            return _emit_json_result(False, errors=errors)
+        # 每张卡生成一条 assignment；items 若被 brief_rows 精简到该卡对应子集则使用之
+        for unit, repo_id, card in rendered_cards:
+            c_items = list(card["items"])
+            for b_idx, brepo, bids, _bdep, _breceipt, bunit in parsed_brief:
+                if b_idx in used_brief_rows and bunit == unit:
+                    subset = [x for x in bids if x in card["items"]] or bids
+                    c_items = subset
+            dep_val = str(card.get("dep") or "—")
+            for _b_idx, brepo, _bids, bdep, _breceipt, bunit in parsed_brief:
+                if (bunit == unit) or (not bunit and brepo == repo_id):
+                    dep_val = bdep
+                    break
+            assignments.append(
+                {"repo": repo_id, "unit": unit, "items": c_items, "dep": dep_val, "receipt": unit_rc_rel[unit]}
+            )
+    else:
+        for unit, repo_id, card in rendered_cards:
+            assignments.append(
+                {
+                    "repo": repo_id,
+                    "unit": unit,
+                    "items": list(card["items"]),
+                    "dep": str(card.get("dep") or "—"),
+                    "receipt": unit_rc_rel[unit],
+                }
+            )
     if errors:
         return _emit_json_result(False, errors=errors)
 
@@ -3674,6 +3680,7 @@ def cli_backlog_patch(args: list[str]) -> int:
     warnings_extra: list[str] = []
     touched_ids: list[str] = []
     changed_fields: dict[str, set[str]] = {}
+    appended_detail_lines: dict[str, list[str]] = {}
 
     def mark_touched(ident: str, *fields: str) -> None:
         if ident not in touched_ids:
@@ -3743,8 +3750,9 @@ def cli_backlog_patch(args: list[str]) -> int:
                 old_detail = item.get("detail") if isinstance(item.get("detail"), list) else []
                 appended = list(entry.get("append_detail") or [])
                 item["detail"] = list(old_detail) + appended
-                if appended:
-                    patch_fields.add("detail")
+                if appended and "detail" not in patch_fields:
+                    # 仅追加摘要时只校验本次新增行，不重验历史旧 detail（旧账不连坐收尾）
+                    appended_detail_lines.setdefault(ident, []).extend(appended)
             mark_touched(ident, *patch_fields)
 
         for ident in removes:
@@ -3792,10 +3800,14 @@ def cli_backlog_patch(args: list[str]) -> int:
                         errors.append(msg + "（本次修改了 refs）")
                     else:
                         warnings_extra.append(msg + "（本次未改 refs，仅提示不阻断）")
+            detail_to_check = None
             if "detail" in fields:
-                detail = item.get("detail") if isinstance(item.get("detail"), list) else []
+                detail_to_check = item.get("detail") if isinstance(item.get("detail"), list) else []
+            elif ident in appended_detail_lines:
+                detail_to_check = appended_detail_lines[ident]
+            if detail_to_check is not None:
                 detail_refs: set[str] = set()
-                for line in detail:
+                for line in detail_to_check:
                     if not isinstance(line, str):
                         continue
                     for issue in _detail_code_issues(line):
@@ -4118,7 +4130,7 @@ def _has_code_write_call(text: str) -> bool:
 
 
 def _script_line_writes_protected(line: str) -> bool:
-    """单行级判定脚本是否在写受保护文件（排除 `->` 类型注解与跨行拼接误伤）。"""
+    """单行级判定 shell 脚本是否在写受保护文件（排除 `->` 类型注解与纯文本提及）。"""
     if not _mentions_protected_filename(line):
         return False
     if _has_code_write_call(line):
@@ -4127,8 +4139,236 @@ def _script_line_writes_protected(line: str) -> bool:
     return ">" in unq
 
 
+def _unquote_token(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "\"'":
+        return tok[1:-1]
+    return tok
+
+
+def _extract_python_c_codes(seg: str) -> list[str]:
+    """提取命令段里 python/py -c 的内联 Python 源码（引号内分号不被拆断）。"""
+    try:
+        raw_toks = shlex.split(seg, posix=False)
+    except ValueError:
+        return []
+    toks = [_unquote_token(t) for t in raw_toks]
+    codes: list[str] = []
+    for i, tok in enumerate(toks):
+        base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        is_py = base in ("python", "python3", "py") or base.startswith("python3.")
+        if not is_py:
+            continue
+        for j in range(i + 1, len(toks) - 1):
+            if toks[j] == "-c":
+                codes.append(toks[j + 1])
+                break
+    return codes
+
+
+def _is_archive_path_str(raw: str | None) -> bool:
+    return bool(raw) and "archive" in Path(raw).parts  # type: ignore[arg-type]
+
+
+def _py_resolved_name(node, aliases: dict) -> str:
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        base = _py_resolved_name(node.value, aliases)
+        return f"{base}.{node.attr}" if base else node.attr
+    return ""
+
+
+def _py_path_expr(node, env: dict, aliases: dict, cwd: Path) -> str | None:
+    """尽力静态求值路径表达式（字符串常量、变量、Path(...)、'/' 或 '+' 拼接、os.getcwd()）。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.BinOp):
+        left = _py_path_expr(node.left, env, aliases, cwd)
+        right = _py_path_expr(node.right, env, aliases, cwd)
+        if isinstance(node.op, ast.Add) and left is not None and right is not None:
+            return left + right
+        if isinstance(node.op, ast.Div) and left and right:
+            return left.rstrip("/\\") + "/" + right.lstrip("/\\")
+        return None
+    if isinstance(node, ast.Call):
+        dname = _py_resolved_name(node.func, aliases)
+        if dname in ("os.getcwd", "Path.cwd", "pathlib.Path.cwd"):
+            return str(cwd)
+        last = dname.rsplit(".", 1)[-1]
+        if last in ("Path", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "PureWindowsPath") and node.args:
+            parts = [_py_path_expr(a, env, aliases, cwd) for a in node.args]
+            if any(p is None for p in parts):
+                return None
+            joined = parts[0]
+            for nxt in parts[1:]:
+                joined = joined.rstrip("/\\") + "/" + nxt.lstrip("/\\")  # type: ignore[union-attr]
+            return joined
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("resolve", "absolute") and not node.args:
+            return _py_path_expr(node.func.value, env, aliases, cwd)
+    return None
+
+
+def _py_open_info(node, env: dict, aliases: dict, cwd: Path) -> tuple[str | None, str | None] | None:
+    """若节点是 open(...) 或 Path(...).open(...)，返回 (目标路径字符串, mode字符串或None未知)；非 open 返回 None。"""
+    if not isinstance(node, ast.Call):
+        return None
+    path_node = None
+    mode_node = None
+    if isinstance(node.func, ast.Name) and _py_resolved_name(node.func, aliases) in ("open", "io.open", "builtins.open"):
+        if node.args:
+            path_node = node.args[0]
+        if len(node.args) >= 2:
+            mode_node = node.args[1]
+        for kw in node.keywords:
+            if kw.arg == "file":
+                path_node = kw.value
+            elif kw.arg == "mode":
+                mode_node = kw.value
+    elif isinstance(node.func, ast.Attribute) and node.func.attr == "open":
+        path_node = node.func.value
+        if node.args:
+            mode_node = node.args[0]
+        for kw in node.keywords:
+            if kw.arg == "mode":
+                mode_node = kw.value
+    else:
+        return None
+    path_str = _py_path_expr(path_node, env, aliases, cwd) if path_node is not None else None
+    mode_str = _py_path_expr(mode_node, env, aliases, cwd) if mode_node is not None else "r"
+    return path_str, mode_str
+
+
+def _python_fallback_protected_write(code: str, cwd: Path) -> str | None:
+    """AST 解析失败（非纯 Python 语法等）时的保守兜底。"""
+    if not _mentions_protected_filename(code) and not _mentions_agile_protected_path(code, cwd):
+        return None
+    unq_low = _strip_quoted_strings(code).lower().replace("->", "").replace("2>&1", "")
+    has_write = (
+        _has_code_write_call(code)
+        or any(tok in code for tok in ("os.remove", "os.unlink", "shutil.move", "shutil.rmtree", "os.rename", "os.replace"))
+        or ">" in unq_low
+    )
+    if has_write:
+        return "代码片段含写入/删除受保护文件特征"
+    return None
+
+
+def _detect_python_protected_write(code: str, cwd: Path) -> str | None:
+    """用标准库 ast 精确识别 Python 代码对受保护文件的写入/删除/移走（只读读取与普通文本提及不误伤）。"""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return _python_fallback_protected_write(code, cwd)
+
+    aliases: dict[str, str] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                local = a.asname or a.name.split(".")[0]
+                aliases[local] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(n, ast.ImportFrom):
+            mod = n.module or ""
+            for a in n.names:
+                local = a.asname or a.name
+                aliases[local] = f"{mod}.{a.name}" if mod else a.name
+
+    env: dict[str, str] = {}
+    assign_nodes = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+    ]
+    for _pass in range(2):
+        for n in assign_nodes:
+            val = _py_path_expr(n.value, env, aliases, cwd)  # type: ignore[attr-defined]
+            if val is not None:
+                env[n.targets[0].id] = val  # type: ignore[index,assignment]
+
+    write_handles: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            info = _py_open_info(n.value, env, aliases, cwd)
+            if info and info[0] and info[1] and _is_active_protected_target(info[0], cwd) and any(c in info[1] for c in ("w", "a", "x", "+")):
+                write_handles.add(n.targets[0].id)  # type: ignore[union-attr]
+        elif isinstance(n, ast.With):
+            for item in n.items:
+                info = _py_open_info(item.context_expr, env, aliases, cwd)
+                if info and info[0] and info[1] and _is_active_protected_target(info[0], cwd) and any(c in info[1] for c in ("w", "a", "x", "+")):
+                    if isinstance(item.optional_vars, ast.Name):
+                        write_handles.add(item.optional_vars.id)
+
+    def path_protected(raw: str | None) -> bool:
+        return bool(raw) and _is_active_protected_target(raw, cwd)  # type: ignore[arg-type]
+
+    def arg_path(node, idx: int) -> str | None:
+        if len(node.args) > idx:
+            return _py_path_expr(node.args[idx], env, aliases, cwd)
+        return None
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        info = _py_open_info(node, env, aliases, cwd)
+        if info is not None and info[1] and path_protected(info[0]) and any(c in info[1] for c in ("w", "a", "x", "+")):
+            return f"open(..., {info[1]!r}) 写入 {info[0]}"
+
+        if isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if attr in ("write_text", "write_bytes", "unlink"):
+                rp = _py_path_expr(node.func.value, env, aliases, cwd)
+                if path_protected(rp):
+                    return f"{rp} 调用 .{attr}()"
+            elif attr == "rename":
+                rp = _py_path_expr(node.func.value, env, aliases, cwd)
+                dst_s = arg_path(node, 0)
+                if path_protected(rp) and not _is_archive_path_str(dst_s):
+                    return f"Path.rename 移走 {rp}"
+                if path_protected(dst_s):
+                    return f"Path.rename 覆盖 {dst_s}"
+            elif attr in ("write", "writelines"):
+                if isinstance(node.func.value, ast.Name) and node.func.value.id in write_handles:
+                    return "向受保护文件的写句柄写入内容"
+
+        dname = _py_resolved_name(node.func, aliases)
+        if dname in ("os.remove", "os.unlink", "os.truncate"):
+            if path_protected(arg_path(node, 0)):
+                return f"{dname} 删除 {arg_path(node, 0)}"
+        elif dname in ("os.rename", "os.replace", "shutil.move"):
+            src_s = arg_path(node, 0)
+            dst_s = arg_path(node, 1)
+            if path_protected(dst_s):
+                return f"{dname} 覆盖 {dst_s}"
+            if path_protected(src_s) and not _is_archive_path_str(dst_s):
+                return f"{dname} 移走 {src_s}"
+        elif dname in ("shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree"):
+            if path_protected(arg_path(node, 1)):
+                return f"{dname} 覆盖 {arg_path(node, 1)}"
+        elif dname == "shutil.rmtree":
+            if path_protected(arg_path(node, 0)):
+                return f"shutil.rmtree 删除 {arg_path(node, 0)}"
+        elif dname in ("os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.Popen"):
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                for rt in _find_redirection_targets(node.args[0].value):
+                    if _is_active_protected_target(rt, cwd):
+                        return f"子进程 shell 重定向覆盖 {rt}"
+    return None
+
+
+def _find_ancestor_hub_root(start: Path) -> Path | None:
+    try:
+        base = start.resolve()
+    except Exception:
+        base = start
+    for cur in (base, *base.parents):
+        if (cur / DOCS_DIR).is_dir():
+            return cur
+    return None
+
+
 def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
-    seg_low = seg.lower()
     seg_unq = _strip_quoted_strings(seg)
     seg_unq_low = seg_unq.lower()
 
@@ -4145,8 +4385,19 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
                 base_t = clean_t.replace("\\", "/").rsplit("/", 1)[-1]
                 dir_p = Path(clean_t) if os.path.isabs(clean_t) else (cwd / clean_t)
                 is_hub_dir = base_t in ("sprints", DOCS_DIR) and (dir_p.parent / DOCS_DIR).is_dir()
-                if _is_active_protected_target(clean_t, cwd) or is_hub_dir:
-                    return f"git {git_toks[1]} 会直接覆盖受保护文件「{clean_t}」的工作区内容"
+                is_wide_sweep = False
+                if clean_t in (".", "*"):
+                    is_wide_sweep = _find_ancestor_hub_root(cwd) is not None
+                else:
+                    try:
+                        rp_t = dir_p.resolve()
+                    except Exception:
+                        rp_t = dir_p
+                    hub_t = _find_ancestor_hub_root(dir_p)
+                    if hub_t is not None and rp_t in (hub_t, hub_t / DOCS_DIR, hub_t / "sprints", hub_t / DOCS_DIR / "sprints"):
+                        is_wide_sweep = True
+                if _is_active_protected_target(clean_t, cwd) or is_hub_dir or is_wide_sweep:
+                    return f"git {git_toks[1]} 会直接覆盖受保护文件/目录「{clean_t}」的工作区内容"
 
     # 1) 真实 shell 重定向 / tee 目标是受保护文件：即便前面是官方子命令也绝不放行
     for rt in _find_redirection_targets(seg):
@@ -4160,14 +4411,14 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
     if _segment_is_official_agile(seg):
         return None
 
-    # 3) 非官方命令的写入动词 / 内联代码写入：须指向敏捷保护文件（防非敏捷目录同名文件误伤）
+    # 3) 非官方命令的内联 Python 写入/删除（AST 精确判定）与 shell 写入动词
+    for code in _extract_python_c_codes(seg):
+        ev = _detect_python_protected_write(code, cwd)
+        if ev:
+            return f"内联 Python 代码写入/删除受保护文件（{ev}）"
     if _mentions_agile_protected_path(seg, cwd) or (_mentions_protected_filename(seg) and ((cwd / DOCS_DIR).is_dir() or cwd.name == DOCS_DIR)):
         has_shell_verb = any(v in seg_unq_low for v in SHELL_WRITE_VERBS)
-        has_inline_c = ("-c " in seg or "-c\t" in seg) and any(
-            t in seg_low for t in ("python", "py ", "py\t", "node")
-        )
-        has_inline_write = has_inline_c and _has_code_write_call(seg)
-        if has_shell_verb or has_inline_write:
+        if has_shell_verb:
             return "命令直接写入受保护文件"
 
     # cp / mv / rm 按源与目标路径精确区分（posix=False 保留 Windows 反斜杠，再剥外层引号）
@@ -4189,8 +4440,14 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
             dst = pos_args[-1]
             dst_parts = Path(dst).parts
             is_archive_move = "archive" in dst_parts or "archive" in Path(dst).parent.name
-            if is_archive_move:
-                pass  # 归档搬移（如 mv sprints/sprint-*.json sprints/archive/）不改动内容，放行
+            src_name = Path(pos_args[0]).name
+            is_done_processed_rename = (
+                src_name.startswith("sprint-")
+                and src_name.endswith(DONE_SUFFIX)
+                and dst.endswith(DONE_PROCESSED_SUFFIX)
+            )
+            if is_archive_move or is_done_processed_rename:
+                pass  # 归档搬移或官方 .done.json -> .done.processed.json 改名放行
             elif _is_active_protected_target(dst, cwd):
                 return f"mv 将覆盖活跃受保护文件 {dst}"
             elif _is_active_protected_target(pos_args[0], cwd):
@@ -4200,16 +4457,21 @@ def _segment_bash_block_reason(seg: str, cwd: Path) -> str | None:
                 if _is_active_protected_target(a, cwd):
                     return f"删除命令将移除受保护文件 {a}"
 
-    # 间接脚本写入：逐行检查「受保护文件名字面量 + 写入 API」，排除 `->` 类型注解与纯文本提及
+    # 间接脚本写入：.py 用 AST 精确判定写入目标（支持跨行与变量引用、不误伤纯文本提及），.sh/.ps1 逐行检查
     for script_rel in _find_inline_script_paths(seg):
         sp = Path(script_rel)
         path = sp if sp.is_absolute() else (cwd / sp)
         try:
             if path.is_file() and path.stat().st_size <= 262144:
                 content = path.read_text(encoding="utf-8", errors="replace")
-                for line in content.splitlines():
-                    if _script_line_writes_protected(line):
-                        return f"脚本 {script_rel} 内含直接写入受保护文件的逻辑（{line.strip()[:80]}）"
+                if script_rel.lower().endswith(".py"):
+                    ev = _detect_python_protected_write(content, cwd)
+                    if ev:
+                        return f"脚本 {script_rel} 内含写入/删除受保护文件的逻辑（{ev}）"
+                else:
+                    for line in content.splitlines():
+                        if _script_line_writes_protected(line):
+                            return f"脚本 {script_rel} 内含直接写入受保护文件的逻辑（{line.strip()[:80]}）"
         except OSError:
             continue
     return None
@@ -4929,6 +5191,7 @@ def cli_close(args: list[str]) -> int:
                             reasons.append("含 partial/blocked")
                         if any(bool((r.get("contract_changed") or "").strip()) for r in repo_receipts):
                             reasons.append("含 contract_changed")
+                        # 有 assignments/简表归属时按仓拦截本仓顺延项；无归属信息的存量 Sprint 按各仓回执 result 自行判定
                         moved_for_repo = [
                             ident for ident in moved_next
                             if not expected or ident not in expected or repo_id in expected.get(ident, [])

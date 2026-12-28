@@ -122,6 +122,7 @@ Sprint 生命周期 3 环节（规划与分发 / DoD 关闭 / 关闭）见 `SKIL
 - **多仓超精简回执**（`sprints/receipts/{序号:03d}/{unit}.receipt.json`）：
   - 6 必填字段：`sprint`、`repo`、`items`、`result`、`summary`、`changed_files`
   - 3 可选字段：`checks`、`contract_changed`、`feedback`
+  - **`result` 口径**：`result` 作用于 `items` 里列出的每个 ID，未列出的本仓条目会顺延。同仓部分完成时：回执写 `result: "completed"` 且 `items` 只列已完成 ID，`close` 对未完成项传 `--move <ID>`；或拆 `{repo}-1`、`{repo}-2` 多单元卡各交回执。**不要**用单份 `partial` 只列未完成 ID（已完成项会因未列出而一并顺延）。
   - 完整字段类型、枚举与校验规则见 `agile-docs/interfaces/sprint-schema.yaml`（源模板：`using-agile/references/sprint-schema.yaml`），本文件不复制完整 schema。
   - `agile.py close [Sprint主名] [中枢根]` 校验回执、生成 `.done.json`、合并 `feedback`，并仅对所有回执均为 `completed` 且 `contract_changed` 为空的仓库推进 `repos.json` 的 `last_sha`（其余仓库提示运行 `agile.py drift --mark`）。
 - **整轮 `.done.json`**：单仓执行完直接生成，多仓由 `agile.py close` 生成；生命周期与格式见 `agile-docs/interfaces/sprint-schema.yaml`。

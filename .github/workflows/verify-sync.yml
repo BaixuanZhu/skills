@@ -105,5 +105,8 @@ jobs:
       - name: Verify close ownership, hook precision and sprint-migrate regressions
         run: python -B tests/agile/test_v72_review_fixes.py
 
+      - name: Verify round-3 append_detail, archive rename, receipt semantics and AST hook regressions
+        run: python -B tests/agile/test_v72_round3_fixes.py
+
       - name: Verify OpenCode V2 plugin adapter
         run: python -B tests/agile/test_opencode_plugin.py
