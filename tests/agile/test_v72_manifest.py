@@ -292,6 +292,142 @@ class AgileV72ManifestTests(unittest.TestCase):
         shutil.move(str(mpath), str(archive / mpath.name))
         shutil.move(str(mdp), str(archive / mdp.name))
 
+    # ── 8. 全流程闭环：两轮 Sprint（含跨仓顺延、同步、归档与下一轮再闭环）────
+    def test_full_closed_loop_two_sprints_end_to_end(self):
+        root = self.tmp / "loop"
+        docs = root / "agile-docs"
+        (docs / "sprints").mkdir(parents=True)
+        bpath = docs / "backlog.json"
+        bpath.write_text(json.dumps({"schema": 2, "phases": [{"id": 1, "title": "阶段一", "items": []}]}, ensure_ascii=False), encoding="utf-8")
+
+        def cli_json(args, stdin_obj=None):
+            rc, out = self.run_py(args, stdin_obj)
+            self.assertEqual(rc, 0, f"命令 {args} 失败：\n{out}")
+            data = json.loads(out)
+            self.assertTrue(data.get("ok", True), out)
+            return data
+
+        # 1. backlog-patch 建待办：中文状态落盘自动归一为英文 todo
+        spec_ops = {
+            "target": "backlog",
+            "upsert": [
+                self.item("F-101", "跨仓结算状态同步", "M", ["api-server", "web-app", "mobile-app"]),
+                self.item("T-201", "服务端接口实现", "M", ["api-server"]),
+            ],
+        }
+        cli_json(["backlog-patch", "--root", str(root)], stdin_obj=spec_ops)
+        disk_items = json.loads(bpath.read_text(encoding="utf-8"))["phases"][0]["items"]
+        self.assertEqual([it["status"] for it in disk_items], ["todo", "todo"])
+        self.assertEqual(self.agile.detect_stage(root), "sprint")
+
+        # 2. sprint-render 建第 1 轮
+        sprints = docs / "sprints"
+        spec1 = {
+            "seq": 1, "date": "20261228", "theme": "首轮联调", "goal": "打通状态展示",
+            "cards": [
+                {"unit": "api-server", "items": ["F-101", "T-201"], "goal": "接口", "acceptance": ["ok"], "non_goals": [], "contract": []},
+                {"unit": "web-app", "items": ["F-101"], "goal": "Web", "acceptance": ["ok"], "non_goals": [], "contract": []},
+                {"unit": "mobile-app", "items": ["F-101"], "goal": "移动端", "acceptance": ["ok"], "non_goals": [], "contract": []},
+            ],
+        }
+        spec1_path = root / "spec1.json"
+        spec1_path.write_text(json.dumps(spec1, ensure_ascii=False), encoding="utf-8")
+        r1 = cli_json(["sprint-render", "--input", str(spec1_path), "--root", str(root)])
+        stem1 = r1["stem"]
+        mpath1, mdp1 = sprints / f"{stem1}.json", sprints / f"{stem1}.md"
+        md_bytes1, md_mtime1 = mdp1.read_bytes(), mdp1.stat().st_mtime_ns
+        self.assertEqual(self.agile.detect_stage(root), "active")
+
+        def write_receipt(seq, unit, repo, ids, result="completed"):
+            rdir = sprints / "receipts" / seq
+            rdir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "sprint": stem1, "repo": repo, "items": ids, "result": result,
+                "summary": "交付说明", "changed_files": ["src/module.py"],
+            }
+            (rdir / f"{unit}.receipt.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        # 3. 漏 mobile 回执被 close 拒绝且无半截产物；补 partial 回执后正常顺延
+        write_receipt("001", "api-server", "api-server", ["F-101", "T-201"])
+        write_receipt("001", "web-app", "web-app", ["F-101"])
+        rc_c, out_c = self.run_py(["close", stem1, str(root), "--no-advance-sha"])
+        self.assertEqual(rc_c, 1, out_c)
+        self.assertIn("mobile-app", out_c)
+        self.assertFalse((sprints / f"{stem1}.done.json").exists())
+
+        write_receipt("001", "mobile-app", "mobile-app", ["F-101"], result="partial")
+        rc_c, out_c = self.run_py(["close", stem1, str(root), "--no-advance-sha"])
+        self.assertEqual(rc_c, 0, out_c)
+        done1_path = sprints / f"{stem1}.done.json"
+        done1 = json.loads(done1_path.read_text(encoding="utf-8"))
+        self.assertEqual(done1["completed"], ["T-201"])
+        self.assertEqual(done1["moved_next"], ["F-101"])
+        self.assertEqual(self.agile.detect_stage(root), "backfill")
+        self.assertEqual(mdp1.read_bytes(), md_bytes1)
+
+        # 4. sprint-set-status 只改 JSON，不动 .md
+        cli_json(["sprint-set-status", "1", "closed", "--root", str(root), "--result", done1_path.name])
+        self.assertEqual(json.loads(mpath1.read_text(encoding="utf-8"))["status"], "closed")
+        self.assertEqual(mdp1.read_bytes(), md_bytes1)
+        self.assertEqual(mdp1.stat().st_mtime_ns, md_mtime1)
+
+        # 5. 同步 backlog + 重命名 processed + 归档（.json 与 .md 一起入 archive）
+        patch_sync = {
+            "target": "backlog",
+            "patch": [
+                {"id": "T-201", "set": {"status": "completed", "planned_sprints": [stem1]}},
+                {"id": "F-101", "set": {"status": "todo", "planned_sprints": [stem1]}},
+            ],
+        }
+        cli_json(["backlog-patch", "--root", str(root)], stdin_obj=patch_sync)
+        proc1 = done1_path.with_name(f"{stem1}.done.processed.json")
+        done1_path.rename(proc1)
+        archive = sprints / "archive"
+        (archive / "receipts").mkdir(parents=True, exist_ok=True)
+        for src, dst in (
+            (mpath1, archive / mpath1.name), (mdp1, archive / mdp1.name), (proc1, archive / proc1.name),
+            (sprints / "receipts" / "001", archive / "receipts" / "001"),
+            (sprints / "handoffs", archive / "handoffs"),
+        ):
+            shutil.move(str(src), str(dst))
+        rc_k, out_k = self.run_py(["check", str(root)])
+        self.assertEqual(rc_k, 0, out_k)
+        self.assertEqual(self.agile.detect_stage(root), "sprint")
+        self.assertEqual(self.agile.scan_sprints(root), [])
+        self.assertEqual(list(self.agile.iter_sprint_manifest_files(root)), [])
+
+        # 6. 顺延项进入第 2 轮并完成单仓闭环 → 全部完成不再回到 sprint/active/backfill
+        spec2 = {
+            "seq": 2, "date": "20270105", "theme": "顺延补完",
+            "cards": [{"unit": "mobile-app", "items": ["F-101"], "goal": "补齐", "acceptance": ["ok"], "non_goals": [], "contract": []}],
+        }
+        spec2_path = root / "spec2.json"
+        spec2_path.write_text(json.dumps(spec2, ensure_ascii=False), encoding="utf-8")
+        r2 = cli_json(["sprint-render", "--input", str(spec2_path), "--root", str(root)])
+        stem2 = r2["stem"]
+        self.assertEqual(self.agile.detect_stage(root), "active")
+        done2_path = sprints / f"{stem2}.done.json"
+        done2_path.write_text(json.dumps({"completed": ["F-101"], "moved_next": [], "feedback": []}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.agile.detect_stage(root), "backfill")
+
+        patch_done2 = {"target": "backlog", "patch": [{"id": "F-101", "set": {"status": "completed"}, "append_detail": ["第二轮补齐验收"]}]}
+        cli_json(["backlog-patch", "--root", str(root)], stdin_obj=patch_done2)
+        cli_json(["sprint-set-status", stem2, "closed", "--root", str(root), "--result", done2_path.name])
+        proc2 = done2_path.with_name(f"{stem2}.done.processed.json")
+        done2_path.rename(proc2)
+        shutil.move(str(sprints / f"{stem2}.json"), str(archive / f"{stem2}.json"))
+        shutil.move(str(sprints / f"{stem2}.md"), str(archive / f"{stem2}.md"))
+        shutil.move(str(proc2), str(archive / proc2.name))
+        for entry in (sprints / "handoffs").rglob("*"):
+            if entry.is_file():
+                dst = archive / "handoffs" / entry.relative_to(sprints / "handoffs")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(entry), str(dst))
+
+        rc_k2, out_k2 = self.run_py(["check", str(root)])
+        self.assertEqual(rc_k2, 0, out_k2)
+        self.assertNotIn(self.agile.detect_stage(root), ("sprint", "active", "backfill"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
