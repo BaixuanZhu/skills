@@ -70,7 +70,7 @@ dependencies:
 
 ### 环节 B：回执审阅与 DoD 核对
 
-- **多仓（$N \ge 2$）**：逐份审阅 `sprints/receipts/{序号:03d}/*.receipt.json`（重点核对 `changed_files`、`checks`、`contract_changed`；若 `contract_changed` 非空，先确认下游仓已复核活契约）。然后跑 `agile.py close [Sprint主名] [中枢根]`（未完成条目逐项显式传 `--move ID`，暂不推进基线时加 `--no-advance-sha`）。脚本校验回执、生成 `.done.json`、合并 `feedback`，并**仅对所有回执均为 `completed` 且 `contract_changed` 为空的仓库推进 `repos.json` 的 `last_sha`**；其余仓库按脚本提示跑 `agile.py drift --mark` 处理。**跨仓承接保护**：优先按 manifest `assignments`（存量无 manifest Sprint 按分发简表）核对——应承接仓库 ≥ 2 的跨仓条目若未被所有应承接仓回执 `items` 覆盖，close 会直接拒绝并列出缺哪几仓（显式 `--move <ID>` 顺延可豁免；已列 ID 但 `partial`/`blocked` 仍按未完成顺延，无需人工补填 items 凑齐）。
+- **多仓（$N \ge 2$）**：逐份审阅 `sprints/receipts/{序号:03d}/*.receipt.json`（重点核对 `changed_files`、`checks`、`contract_changed`；若 `contract_changed` 非空，先确认下游仓已复核活契约）。然后跑 `agile.py close [Sprint主名] [中枢根]`（未完成条目逐项显式传 `--move ID`，暂不推进基线时加 `--no-advance-sha`）。脚本校验回执、生成 `.done.json`、合并 `feedback`，并**仅对回执均为 `completed`、无 `contract_changed` 且无顺延未完成条目的仓库推进 `repos.json` 的 `last_sha`**；其余仓库按脚本提示跑 `agile.py drift --mark` 处理。**承接与归属保护**（优先按 manifest `assignments` 定位回执并核对，目录中未声明的多余回执忽略并警告）：①回执 `sprint` 字段必须与本轮一致，串轮或乱写直接拒绝；②只列本仓承接条目，非应承接仓代报他仓条目直接拒绝；③跨仓共同承接（≥2 仓）条目须所有应承接仓覆盖，单仓条目若本仓已交 `completed` 回执却漏列 items 也拒绝（显式 `--move <ID>` 顺延可豁免覆盖检查）。回执写法：本仓做完的列 ID + `result=completed`，未做完的列 ID + `result=partial`（或 `blocked`）走正常顺延。
 - **单仓（$N = 1$）**：读取 `sprints/sprint-{序号:03d}-{日期}.done.json`（不存在时，单仓允许用户人工确认每条完成情况）。
 - **结构校验**：关闭前跑 `agile.py check [中枢根]`，发现阻断错误即停下修复。
 - **feedback 处置**：`reason` 展示未完成原因；`issue`/`decision` 路由 `agile-backlog`（已即时处理的勿重复建条目），本环节不代产品裁决。
@@ -80,7 +80,7 @@ dependencies:
 
 ### 环节 C：关闭
 
-1. **改 manifest 状态（只写 JSON，不动 `.md`）**：跑 `agile.py sprint-set-status <序号或主名> closed --root <中枢根> --result "<.done.json 路径或 人工确认>"`。脚本只原子更新 manifest 里的 `status="closed"` 与 `execution_result`，`.md` 视图（本身不含状态字段）与 prompts 一个字节都不重写（`✗` 不要 Edit 手改 `.md` 添加或修改状态行）。
+1. **改 manifest 状态（只写 JSON，不动 `.md`）**：跑 `agile.py sprint-set-status <序号或主名> closed --root <中枢根> --result "<.done.json 路径或 人工确认>"`。脚本只原子更新 manifest 里的 `status="closed"` 与 `execution_result`，`.md` 视图（本身不含状态字段）与 prompts 一个字节都不重写（`✗` 不要 Edit 手改 `.md` 添加或修改状态行）。存量无同名 `.json` 的纯 `.md` Sprint 先跑一次 `agile.py sprint-migrate <序号或主名> --root <中枢根>`（保留原 `.md` 字节）再执行本命令。
 3. **统计快照重算**：跑 `agile.py stats`，输出附进「变更记录」段（条目数 + `S`/`M`/`L` 分布，禁止在旧数字上增量加减）。
 4. **发布路由**：提示核对 `agile-docs/releases.json`，问用户"本 Sprint 完成条目是否并入 release 或明确不发布"——**只路由 `agile-backlog` 发布管理入口，不写 `releases.json`**（见 `agile-backlog/references/release-rules.md`）。
 5. **归档路由（本技能不碰）**：提示下一步交由 `agile-backlog` 阶段 4 闭环——依据 `.done.json` 同步 `backlog.json` → 处理 `feedback` → 重命名 `.done.processed.json` → 将 Sprint 同名 `.json` manifest、`.md`、`.done.processed.json`、`sprints/receipts/{序号:03d}/` 与 `sprints/handoffs/`（如有）移入 `sprints/archive/`、`sprints/archive/receipts/{序号:03d}/` 及 `sprints/archive/handoffs/`（`.json` 与 `.md` 必须一起移走，避免归档后 manifest 仍被当作活跃 Sprint）。
@@ -93,7 +93,7 @@ dependencies:
 
 - 规划文件命名为 `sprints/sprint-{序号:03d}-{日期}.md`（不用 `current.md`）；不顺手改 `VISION.md` / 已有需求文档 / `ARCHITECTURE.md` / `ADR.md`。
 - `✗` 纳入 `confirmed: false` 或 `blocked`/`deferred` 条目 → `✓` 仅取 `status == "todo"`（待开发）且 `confirmed == true`。
-- `✗` 在规划期静默改文档或手动篡改 `repos.json` `last_sha` → `✓` `drift` 只报不改；`last_sha` 仅由 `agile.py close`（回执全 `completed` 且 `contract_changed` 为空）或用户显式 `agile.py drift --mark` 推进。
+- `✗` 在规划期静默改文档或手动篡改 `repos.json` `last_sha` → `✓` `drift` 只报不改；`last_sha` 仅由 `agile.py close`（回执全 `completed`、`contract_changed` 为空且无顺延条目）或用户显式 `agile.py drift --mark` 推进。
 - `✗` 在任务卡写工具专有路径、类路径、SQL/DDL 或改码步骤 → `✓` 只写四块自包含业务契约卡 + 升级回问条款。
 - `✗` 因一处联调微调冻结或作废整轮 Sprint → `✓` 更新活契约并在回执 `contract_changed` 写一句话，仅下游仓复核。
 - `✗` 在 Sprint 文件内追踪本地 checkbox、子任务或阻塞 → `✓` 仅「闭环检查」用 `- [ ]` 核对关闭门禁。

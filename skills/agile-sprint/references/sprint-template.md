@@ -11,9 +11,11 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 
 ### 受控生成（推荐入口，避免符号转义与逐字一致问题）
 
-用 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 Sprint manifest（同名 `.json`，**机器真源**）、Sprint `.md`（由 manifest 渲染的**人读视图**）与各卡独立 prompt（`sprints/handoffs/prompts/sprint-{序号}-{unit}.md`，与 manifest `blocks[unit]` **逐字相等、末尾恰好一个换行**）。不要把大段含反引号/`{花括号}` 的 Markdown 经 Bash 命令行或 Python f-string 拼接——Bash 直写受保护的 manifest / `.md` / `backlog.json` 会被插件 PreToolUse 钩子拦截；后续改状态只跑 `agile.py sprint-set-status <序号或主名> <planned|closed>`，不要 Edit 手改 `.md`。
+用 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 Sprint manifest（同名 `.json`，**机器真源**）、Sprint `.md`（由 manifest 渲染的**人读视图**）与各卡独立 prompt（`sprints/handoffs/prompts/{stem}-{unit}.md`，其中 `stem` = `sprint-{序号:03d}-{日期}`，例如 `sprint-018-20261228-web-app.md`，与 manifest `blocks[unit]` **逐字相等、末尾恰好一个换行**）。不要把大段含反引号/`{花括号}` 的 Markdown 经 Bash 命令行或 Python f-string 拼接——Bash 直写受保护的 manifest / `.md` / `backlog.json` 会被插件 PreToolUse 钩子拦截；后续改状态只跑 `agile.py sprint-set-status <序号或主名> <planned|closed>`，不要 Edit 手改 `.md` 或 prompt（`check` 会报视图/prompt 与 manifest 摘要不一致）。改卡内容请改 `spec.json` 后加 `"overwrite": true` 重跑 `sprint-render`（会自动清理该 Sprint 不再使用的旧 unit prompt 文件）。
 
-`spec.json` 关键字段：`seq`（序号）、`date`（`YYYYMMDD`）、`theme`（主题）、`goal`、`period`、`status`（默认 `planned`，兼容中文输入）、`overwrite`（默认 `false`，同名不覆盖）、`cards[]`（每项 `unit`、`items` 条目 ID 数组、`goal`、`acceptance`、`non_goals`、`contract`；`brief_rows` 可选，不传则自动按卡汇总多仓简表）。清单行 `- <ID> 标题 (<size>)` 由脚本从 `backlog.json` 自动拼装。状态词支持英文 `planned`/`closed` 与兼容中文 `规划完成`/`已关闭`（读取双兼容；模板下方中文示例同属合法值）。卡正文任何行禁止以 `- <条目ID>` 起行（会被解析器误当清单，生成器直接报错拒绝）。
+`spec.json` 关键字段：`seq`（序号）、`date`（`YYYYMMDD`）、`theme`（主题）、`goal`、`period`、`status`（默认 `planned`，兼容中文输入）、`overwrite`（默认 `false`，同名不覆盖）、`cards[]`（每项 **`repo`（承接仓库 ID，多仓时必填且必须在 `repos.json` 注册）**、`unit`（单元标识，多仓推荐与 `repo` 相同）、`items` 条目 ID 数组、`goal`、`acceptance`、`non_goals`、`contract`；`brief_rows` 可选，不传则自动按卡汇总多仓简表）。多仓卡若省略 `repo`，只有当 `unit` 本身就是 `repos.json` 已注册仓库 ID 时才接受，否则会拒绝渲染（防止把 `"server"` 这类简写当成假仓写进 assignments 导致 close 死锁）。清单行 `- <ID> 标题 (<size>)` 由脚本从 `backlog.json` 自动拼装。状态词支持英文 `planned`/`closed` 与兼容中文 `规划完成`/`已关闭`（读取双兼容；模板下方中文示例同属合法值）。卡正文任何行禁止以 `- <条目ID>` 起行（生成器直接报错拒绝）。
+
+存量纯 `.md` Sprint（无同名 `.json` manifest）需要改状态或参与严格对账时，先跑 `agile.py sprint-migrate <序号或主名> --root <中枢根>`：原 `.md` 字节保持不变、卡正文按切片原样收进 `blocks` 并对齐缺失 prompt，迁移后即可直接用 `sprint-set-status`。
 
 ## 二、Sprint 文件模板
 

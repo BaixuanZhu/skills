@@ -54,7 +54,7 @@ dependencies:
 - 用 `ADR-ACTIVE.md`（无则读 `ADR.md`）推导 `T-NNN`，关联对应 ADR 编号并写入 `refs[]`
 - 确认优先级排序逻辑（`references/backlog-rules.md §三`）
 - **统计不手算**：条目数 / 规模分布 / 状态分布由 `agile.py stats` 全量重算（`references/backlog-rules.md §七.3`）；无脚本时覆盖式全量重算，禁在旧数字上加减
-- **受控写盘**：增改 `backlog.json` / `decisions.json` 先把操作写入临时 JSON 文件，再跑 `agile.py backlog-patch --input <ops.json> --root <中枢根>`（`upsert`/`patch`/`remove` 及 `target: "backlog"|"decisions"`）；脚本先校验后落盘（refs 不指向 superseded 决策、`detail` 不含代码标识符、`detail` 提及 ID 回显 `refs[]`）并返回精简错误列表。`✗` 用 Bash 命令行/Python 脚本直接改写这两个文件（会被插件 PreToolUse 钩子拦截，且绕过错字引号/转义检查）
+- **受控写盘**：增改 `backlog.json` / `decisions.json` 先把操作写入临时 JSON 文件，再跑 `agile.py backlog-patch --input <ops.json> --root <中枢根>`（`upsert`/`patch`/`remove` 及 `target: "backlog"|"decisions"`）；脚本先校验后落盘：本次修改（或新建）的 `refs` 不得指向 superseded 决策、`detail` 不含代码标识符且提及 ID 回显 `refs[]`；**仅改 `status` 等字段而未动 `detail`/`refs` 时不追溯该条目历史旧账**（未改旧问题与跨文件提示放入返回的 `warnings` / `check_problems`，不阻断关轮状态同步）。`✗` 用 Bash 命令行/Python 脚本直接改写这两个文件（会被插件 PreToolUse 钩子拦截，且绕过错字引号/转义检查）
 - 存量遗留旧格式（`PRODUCT-BACKLOG.md` / v4.x 双文件）见 `references/backlog-rules.md §七.4`
 
 ### 2b. 决策问询（写前必跑，`using-agile/references/probing-protocol.md`）

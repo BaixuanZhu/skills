@@ -220,7 +220,7 @@ const plugin = {
             const res = runAgile("hook-pre-bash", { cwd, tool_input: { command } });
             if (res?.decision === "block" && res.reason) {
               const py = resolvePython();
-              blockReason = `${res.reason}\n\n[OpenCode 环境调用方式] 受控子命令请执行：${py.display} "${AGILE_PY}" <sprint-render|backlog-patch|sprint-set-status> ...（回执 .receipt.json 请直接用 write/edit 工具写入以触发写后校验）。`;
+              blockReason = `${res.reason}\n\n[OpenCode 环境调用方式] 受控子命令请执行：${py.display} "${AGILE_PY}" <sprint-render|backlog-patch|sprint-set-status|sprint-migrate> ...（回执 .receipt.json 请直接用 write/edit 工具写入以触发写后校验）。`;
             }
           }
         }

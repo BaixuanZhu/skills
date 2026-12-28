@@ -84,7 +84,8 @@ class AgileV72ManifestTests(unittest.TestCase):
         }
         rc, _res, out = self.run_json_cli("sprint-render", spec, ["--root", str(root)])
         self.assertEqual(rc, 0, out)
-        sprints = docs / "sprints"
+        # 默认落标准 <root>/sprints（即使 agile-docs/sprints 被预建目录存在与否也不误落 docs 下）
+        sprints = root / "sprints"
         return root, sprints, sprints / "sprint-018-20261228.json", sprints / "sprint-018-20261228.md"
 
     def write_receipt(self, sprints, unit, repo, item_ids, result="completed"):
@@ -115,8 +116,8 @@ class AgileV72ManifestTests(unittest.TestCase):
         rc, _out, _ = self.run_json_cli("sprint-render", {"seq": 18, "date": "20261228", "cards": [{"unit": "x", "items": ["F-101"]}]}, ["--root", str(root)])
         self.assertEqual(rc, 1)
 
-    # ── 2. 篡改 MD 不影响状态、任务清单、check 与阶段判断 ────────────────────
-    def test_md_tampering_never_changes_status_items_or_check(self):
+    # ── 2. 篡改 MD/prompt 被 check 明确报出，但绝不驱动状态/清单/阶段判断 ─────
+    def test_md_tampering_flagged_by_check_but_never_drives_state(self):
         root, sprints, mpath, mdp = self.seed_rendered_sprint()
         # 把 MD 改得面目全非：状态改已关闭/乱写、清单塞 - B-999、删掉任务清单标题
         mdp.write_text(
@@ -124,7 +125,9 @@ class AgileV72ManifestTests(unittest.TestCase):
             encoding="utf-8",
         )
         rc, out = self.run_py(["check", str(root)])
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)  # check 明确报告视图与 manifest 不一致（不再是篡改失明）
+        self.assertIn("不一致", out)
+        # 但状态、任务清单、阶段判断仍严格只读 JSON manifest，假状态/假条目完全不生效
         rows = self.agile.scan_sprints(root)
         self.assertEqual(len(rows), 1)
         self.assertEqual(self.agile.sprint_status(rows[0][2]), "planned")
@@ -137,10 +140,21 @@ class AgileV72ManifestTests(unittest.TestCase):
         self.assertNotIn('"block"', out_h)
         self.assertIn("manifest", out_h)
 
-        # 极端情况：连 .md 都不存在，状态与清单照样从 JSON 读出
+        # prompt 被篡改：check 报不一致，PostToolUse 也提醒
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        unit0 = next(iter(manifest["blocks"]))
+        pp = sprints / "handoffs" / "prompts" / f"sprint-018-20261228-{unit0}.md"
+        pp.write_text("手改 prompt 内容\n", encoding="utf-8")
+        rc_p, out_p = self.run_py(["check", str(root)])
+        self.assertEqual(rc_p, 1, out_p)
+        self.assertIn(unit0, out_p)
+        _rchp, out_hp = self.run_py(["hook-post-write"], {"cwd": str(root), "tool_input": {"file_path": str(pp)}})
+        self.assertIn("manifest.blocks", out_hp)
+
+        # 极端情况：连 .md 都不存在，check 报缺视图，但状态与阶段照样从 JSON 读出
         mdp.unlink()
         rc, out = self.run_py(["check", str(root)])
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)
         self.assertEqual(self.agile.detect_stage(root), "active")
 
     # ── 3. close 跨仓覆盖核对只读 manifest.assignments，不读 MD 表格 ─────────
@@ -296,7 +310,8 @@ class AgileV72ManifestTests(unittest.TestCase):
     def test_full_closed_loop_two_sprints_end_to_end(self):
         root = self.tmp / "loop"
         docs = root / "agile-docs"
-        (docs / "sprints").mkdir(parents=True)
+        docs.mkdir(parents=True, exist_ok=True)
+        (root / "sprints").mkdir(parents=True)
         bpath = docs / "backlog.json"
         bpath.write_text(json.dumps({"schema": 2, "phases": [{"id": 1, "title": "阶段一", "items": []}]}, ensure_ascii=False), encoding="utf-8")
 
@@ -321,7 +336,7 @@ class AgileV72ManifestTests(unittest.TestCase):
         self.assertEqual(self.agile.detect_stage(root), "sprint")
 
         # 2. sprint-render 建第 1 轮
-        sprints = docs / "sprints"
+        sprints = root / "sprints"
         spec1 = {
             "seq": 1, "date": "20261228", "theme": "首轮联调", "goal": "打通状态展示",
             "cards": [
