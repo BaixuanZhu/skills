@@ -9,6 +9,12 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 - **序号**：同时扫描 `sprints/` 与 `sprints/archive/` 下已有 `sprint-NNN-*.md`，取两处最大序号 +1；两处全空才从 `001` 起（三位补零，防归档后撞号）
 - **起始日期**：ISO `YYYYMMDD`（如 `sprint-001-20261223.md`）
 
+### 受控生成（推荐入口，避免符号转义与逐字一致问题）
+
+用 `agile.py sprint-render --input <spec.json> --root <中枢根>` 一次生成 Sprint `.md` 与各卡独立 prompt（`sprints/handoffs/prompts/sprint-{序号}-{unit}.md`，与 Sprint 内对应卡正文**逐字相等、末尾恰好一个换行**）。不要把大段含反引号/`{花括号}` 的 Markdown 经 Bash 命令行或 Python f-string 拼接——Bash 直写受保护文件会被插件 PreToolUse 钩子拦截。
+
+`spec.json` 关键字段：`seq`（序号）、`date`（`YYYYMMDD`）、`theme`（主题）、`goal`、`period`、`status`（默认 `planned`，兼容中文输入）、`overwrite`（默认 `false`，同名不覆盖）、`cards[]`（每项 `unit`、`items` 条目 ID 数组、`goal`、`acceptance`、`non_goals`、`contract`；`brief_rows` 可选，不传则自动按卡汇总多仓简表）。清单行 `- <ID> 标题 (<size>)` 由脚本从 `backlog.json` 自动拼装。状态词支持英文 `planned`/`closed` 与兼容中文 `规划完成`/`已关闭`（读取双兼容；模板下方中文示例同属合法值）。卡正文任何行禁止以 `- <条目ID>` 起行（会被解析器误当清单，生成器直接报错拒绝）。
+
 ## 二、Sprint 文件模板
 
 ```markdown
@@ -84,7 +90,7 @@ Sprint 是全项目共享计划，不记录执行方的本地 checkbox 或子任
 - [ ] `agile-docs/DOD.md` 纯产品/发布级门禁全部通过
 - [ ] 统计快照已重算（`agile.py stats` 输出附在「变更记录」段，含条目数与 `S`/`M`/`L`）
 - [ ] `- 执行结果:` 行的值已改写为 `.done.json` 路径或 `"人工确认"`（不新增行、不并入状态值）
-- [ ] `- 状态:` 的值已改为 `已关闭`（只写状态词，备注另附）
+- [ ] `- 状态:` 的值已改为 `closed`（兼容旧值 `已关闭`；只写状态词，备注另附）
 
 ## 条目状态建议（环节 B DoD 关闭时追加，规划时不写）
 

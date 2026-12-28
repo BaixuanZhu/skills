@@ -95,3 +95,6 @@ jobs:
 
       - name: Verify v7 agile regressions
         run: python -B tests/agile/test_v7.py
+
+      - name: Verify v7.1 controlled writes and close completeness
+        run: python -B tests/agile/test_v71_controls.py
