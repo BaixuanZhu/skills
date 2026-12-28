@@ -24,7 +24,7 @@
 | Claude Code / ZCode 插件 | `.claude-plugin/marketplace.json` + `plugins/<name>/` | `/plugin marketplace add BaixuanZhu/skills` → `/plugin install <name>` |
 | Codex 插件 | `.agents/plugins/marketplace.json` + `plugins/<name>/`（兼容读 `.claude-plugin/marketplace.json`） | `codex plugin marketplace add BaixuanZhu/skills` |
 | npx skills（Vercel CLI，41+ agent 通用） | `skills/<name>/SKILL.md`（自动扫描） | `npx skills add BaixuanZhu/skills` |
-| OpenCode V2 插件（仅 `agile`） | `plugins/agile/package.json`（`exports`）+ `plugins/agile/opencode/index.mjs` + `skills/` | 在 `opencode.json` 的 `"plugins"` 数组里写 `plugins/agile` 绝对路径（本地目录已实测；`opencode plugin add` 只收 npm/git 包说明符，不收本地路径） |
+| OpenCode V2 插件（仅 `agile`） | `plugins/agile/package.json`（`exports`）+ `plugins/agile/opencode/index.mjs` + `skills/` | 远端（免克隆、已实测）：`opencode plugin add "github:BaixuanZhu/skills#main::path:plugins/agile"`（或在项目 `opencode.json` 的 `"plugins"` 写同串）；本地：在 `opencode.json` 的 `"plugins"` 写**使用者自己机器上** `plugins/agile` 的真实绝对路径（`plugin add` 不收本地路径；README 示例严禁写本机硬编码路径） |
 
 ### plugins/ 是 skills/ 的镜像 —— hook 自动同步
 

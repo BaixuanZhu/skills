@@ -38,14 +38,29 @@ npx skills add BaixuanZhu/skills
 
 ### Option C: OpenCode V2 Plugin (for the `agile` suite)
 
-`plugins/agile` ships a native OpenCode V2 entry (`opencode/index.mjs`, dependency-free JS; requires Python 3 on PATH or `py -3` on Windows). It registers the 4 skills, blocks shell bypass writes to protected files, appends post-write validation feedback to tool results, and injects agile state context.
+`plugins/agile` ships a native OpenCode V2 entry (`opencode/index.mjs`, dependency-free JS; requires Python 3 on PATH or `py -3` on Windows). It registers the 4 skills, blocks shell bypass writes to protected files, appends post-write validation feedback to tool results, and injects agile state context. Verified on OpenCode `v2.6.7`.
 
-After cloning the repo, point the `"plugins"` array in project `opencode.json` (or global `~/.config/opencode/opencode.json`) at the absolute path of `plugins/agile` (forward slashes recommended):
+**Install directly from GitHub (recommended — no local clone needed)**, globally in one command:
+
+```bash
+opencode plugin add "github:BaixuanZhu/skills#main::path:plugins/agile"
+```
+
+Or for a **single project only**, put this in that project's `opencode.json`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/absolute/path/to/skills/plugins/agile"]
+  "plugins": ["github:BaixuanZhu/skills#main::path:plugins/agile"]
+}
+```
+
+**Install from your own local clone (e.g., for development)**: replace `<your-clone-path>` below with the real absolute path to `plugins/agile` on YOUR machine, in `opencode.json` `"plugins"`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["<your-clone-path>/plugins/agile"]
 }
 ```
 

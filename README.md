@@ -36,18 +36,33 @@ npx skills add BaixuanZhu/skills
 
 ### 方式三：OpenCode 插件（V2，支持 `agile` 套件）
 
-`plugins/agile` 内置 OpenCode V2 入口（`opencode/index.mjs`，纯 JS、无需 `npm install` 依赖；需本机有 Python 3），提供 4 个技能注册、Bash 直写受保护文件拦截、写入后校验反馈与敏捷状态上下文注入。
+`plugins/agile` 内置 OpenCode V2 入口（`opencode/index.mjs`，纯 JS、无需 `npm install` 依赖；需本机有 Python 3），提供 4 个技能注册、Bash 直写受保护文件拦截、写入后校验反馈与敏捷状态上下文注入。已在 OpenCode `v2.6.7` 实测通过。
 
-本地克隆仓库后，在项目的 `opencode.json`（或全局 `~/.config/opencode/opencode.json`）的 `"plugins"` 数组中指向 `plugins/agile` 目录的绝对路径（推荐正斜杠）：
+**直接装 GitHub 远端版（推荐，不用克隆仓库）**——执行一行命令，全局生效：
+
+```bash
+opencode plugin add "github:BaixuanZhu/skills#main::path:plugins/agile"
+```
+
+如果只想装在**某个项目里**，不写全局配置，改在该项目的 `opencode.json` 里加（或在仓库根目录放 `.opencode/` 配置）：
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["I:/GitDownload/skills/plugins/agile"]
+  "plugins": ["github:BaixuanZhu/skills#main::path:plugins/agile"]
 }
 ```
 
-配置热重载后生效（也可执行 `/reload` 或新开会话），无需改原有 Claude Code / Codex 安装方式。
+**用本地克隆目录装（例如要改源码调试）**：把下面路径换成**你自己电脑上** `skills` 仓库里 `plugins/agile` 目录的真实绝对路径，写进 `opencode.json` 的 `"plugins"`（注意 `"plugins"` 只接受绝对路径或上面的包说明符，不是让你照抄别人的目录）：
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["<你自己的仓库路径>/plugins/agile"]
+}
+```
+
+配置热重载后生效（也可执行 `/reload` 或新开会话）。想确认插件确实生效，在新会话里直接说一句「用 skill 工具加载 agile-sprint」——能正常读出技能正文即说明远端/本地包已加载成功。
 
 ## 包含的插件
 
