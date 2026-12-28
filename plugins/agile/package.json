@@ -1,0 +1,15 @@
+{
+  "name": "@baixuanzhu/agile",
+  "version": "7.2.2",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./opencode/index.mjs",
+    "./opencode": "./opencode/index.mjs"
+  },
+  "files": [
+    "opencode/",
+    "scripts/",
+    "skills/"
+  ]
+}

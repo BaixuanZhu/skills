@@ -34,6 +34,21 @@ npx skills add BaixuanZhu/skills
 
 > **两者区别**：Claude Code plugin 是托管只读包，更新随插件走；`npx skills` 给你的是可编辑文件副本，更灵活但需自己跟进更新。
 
+### 方式三：OpenCode 插件（V2，支持 `agile` 套件）
+
+`plugins/agile` 内置 OpenCode V2 入口（`opencode/index.mjs`，纯 JS、无需 `npm install` 依赖；需本机有 Python 3），提供 4 个技能注册、Bash 直写受保护文件拦截、写入后校验反馈与敏捷状态上下文注入。
+
+本地克隆仓库后，在项目的 `opencode.json`（或全局 `~/.config/opencode/opencode.json`）的 `"plugins"` 数组中指向 `plugins/agile` 目录的绝对路径（推荐正斜杠）：
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["I:/GitDownload/skills/plugins/agile"]
+}
+```
+
+配置热重载后生效（也可执行 `/reload` 或新开会话），无需改原有 Claude Code / Codex 安装方式。
+
 ## 包含的插件
 
 | 插件 | 包含技能 | 用途 | 适用场景 |

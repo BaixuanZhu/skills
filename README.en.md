@@ -36,6 +36,21 @@ npx skills add BaixuanZhu/skills
 
 > **Difference:** the Claude Code plugin is a managed, read-only package that updates with the plugin; `npx skills` gives you editable file copies — more flexible, but you track updates yourself.
 
+### Option C: OpenCode V2 Plugin (for the `agile` suite)
+
+`plugins/agile` ships a native OpenCode V2 entry (`opencode/index.mjs`, dependency-free JS; requires Python 3 on PATH or `py -3` on Windows). It registers the 4 skills, blocks shell bypass writes to protected files, appends post-write validation feedback to tool results, and injects agile state context.
+
+After cloning the repo, point the `"plugins"` array in project `opencode.json` (or global `~/.config/opencode/opencode.json`) at the absolute path of `plugins/agile` (forward slashes recommended):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["/absolute/path/to/skills/plugins/agile"]
+}
+```
+
+Changes apply live (or run `/reload` / start a new session). Existing Claude Code / Codex installs are unaffected.
+
 ## Included plugins
 
 | Plugin | Bundled skills | Purpose | Use when |

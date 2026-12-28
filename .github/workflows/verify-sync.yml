@@ -101,3 +101,6 @@ jobs:
 
       - name: Verify v7.2 JSON manifest and status enums
         run: python -B tests/agile/test_v72_manifest.py
+
+      - name: Verify OpenCode V2 plugin adapter
+        run: python -B tests/agile/test_opencode_plugin.py
